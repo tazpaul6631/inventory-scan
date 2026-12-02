@@ -25,12 +25,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useNetworkStore } from '@/stores/network'
 import { createAiScanResult, createScanFailLog } from '@/services/api/asset'
 import { readApiFailure } from '@/services/api/error'
-import {
-  classifyCorrectLocationScan,
-  isAssetCompletedByFlags,
-  isSameScanBy,
-  scanResultFromCompletedFlags,
-} from '@/services/offline/classifyCorrectLocation'
+import { classifyCorrectLocationScan } from '@/services/offline/classifyCorrectLocation'
 import { refreshOfflineAssetScansByVatNo } from '@/services/offline/refreshAssetScansByVatNo'
 import {
   captureEvidencePhoto,
@@ -42,6 +37,7 @@ import { readBinaryFile } from '@/storage/files'
 import {
   countOfflineAssetScans,
   countAllPendingSyncItems,
+  diagnoseOfflineWarehouseUnitCounts,
   deleteScanCommandsWithMedia,
   enqueueScanCommand,
   getOfflineFactoryName,
@@ -60,7 +56,6 @@ import {
   type OfflineUnknownScanFilters,
   localStatusFromScanResult,
   lookupOfflineAssetScansByVatNo,
-  lookupOfflineAssetScansByVatNoFactory,
   markScanCommandSynced,
   organizationOwnsOrderCode,
   mergeScanFlags,
@@ -174,8 +169,13 @@ function invalidateScanProgressCache() {
 
 function orderMatchesOrg(orderCode: string, orgName: string, orgKeys: Map<string, Set<string>>) {
   const keys = orgKeys.get(orgName)
-  if (!keys) return orderCode === orgName
-  return keys.has(orderCode)
+  if (!keys) {
+    return orderCode.localeCompare(orgName, undefined, { sensitivity: 'accent' }) === 0
+  }
+  for (const key of keys) {
+    if (orderCode.localeCompare(key, undefined, { sensitivity: 'accent' }) === 0) return true
+  }
+  return false
 }
 
 function sumBuckets(
@@ -213,12 +213,13 @@ async function ensureScanProgress(warehouseId: string | null): Promise<ScanProgr
     const orgKeys = new Map<string, Set<string>>()
     for (const org of orgs) {
       const name = org.name?.trim() || ''
-      if (!name) continue
-      const keys = orgKeys.get(name) ?? new Set<string>()
-      keys.add(name)
-      const code = org.code?.trim()
+      const code = org.code?.trim() || ''
+      const mapKey = name || code
+      if (!mapKey) continue
+      const keys = orgKeys.get(mapKey) ?? new Set<string>()
+      if (name) keys.add(name)
       if (code) keys.add(code)
-      orgKeys.set(name, keys)
+      orgKeys.set(mapKey, keys)
     }
     return { key, buckets, orgKeys }
   })()
@@ -245,6 +246,8 @@ const loadingPositions = ref(false)
 const loadingOrganizations = ref(false)
 const loadingResponsibleUnits = ref(false)
 const loadingAssets = ref(false)
+/** True while Apply commits filters and reloads the list (keeps UI responsive feedback). */
+const applyingLocation = ref(false)
 const positionOverlayStyle = ref<Record<string, string>>({})
 const organizationOverlayStyle = ref<Record<string, string>>({})
 const manual = ref('')
@@ -273,6 +276,13 @@ const loadingWrongOptions = ref(false)
 const resultAwaitingPositionPick = ref(false)
 /** Opened via needsPositionPick flow (Select stays after branching to Dup/Wrong). */
 const resultFromPositionPick = ref(false)
+/** Success/Exist with multiple locations: gray Select first. */
+const resultMultiLocationPick = ref(false)
+const resultAwaitingMultiPick = ref(false)
+/** After multi pick: whether chosen row matches current filters (UI green/yellow vs red). */
+const resultFilterMatched = ref(true)
+/** Method for deferred submit after result dialog confirm (Scan / KeyInput). */
+const pendingSubmitMethod = ref<string | null>(null)
 const areaSummaryOpen = ref(false)
 const loadingAreaSummary = ref(false)
 const areaSummaryUnknownItems = ref<OfflineUnknownScanCode[]>([])
@@ -477,6 +487,26 @@ async function refreshAssetCounts() {
     assetsTotal.value = counts.total
     assetsPending.value = counts.pending
     assetsScanned.value = counts.scanned
+    // Dev-only: explain gaps vs BE for warehouse + responsibleUnit (no org/position).
+    if (
+      import.meta.env.DEV &&
+      filters.warehouseId != null &&
+      filters.responsibleUnit?.trim() &&
+      !filters.name &&
+      filters.wPositionId == null
+    ) {
+      void diagnoseOfflineWarehouseUnitCounts({
+        cycleId: filters.cycleId,
+        factoryId: filters.factoryId,
+        warehouseId: filters.warehouseId,
+        responsibleUnit: filters.responsibleUnit,
+      }).then((diag) => {
+        console.info('[scan-filter-diag]', {
+          appliedTotal: counts.total,
+          ...diag,
+        })
+      })
+    }
   } catch {
     clearAssetCounts()
   }
@@ -545,8 +575,11 @@ const canClearDraftLocation = computed(() => !draftLocationEmpty.value)
 function onDraftWarehouseChange() {
   draftPosition.value = null
   draftOrganization.value = null
+  draftResponsibleUnit.value = null
   positionOptions.value = []
+  responsibleUnitOptions.value = []
   invalidateScanProgressCache()
+  void loadResponsibleUnits()
 }
 
 function clearDraftPositionIfMissing() {
@@ -558,22 +591,33 @@ function clearDraftPositionIfMissing() {
   }
 }
 
+let draftFilterReloadTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleDraftFilterReload() {
+  if (draftFilterReloadTimer) clearTimeout(draftFilterReloadTimer)
+  draftFilterReloadTimer = setTimeout(() => {
+    draftFilterReloadTimer = null
+    if (!draftWarehouse.value) {
+      positionOptions.value = []
+      draftPosition.value = null
+      void loadOrganizations({ ticks: false })
+      return
+    }
+    void loadPositions(draftWarehouse.value, { ticks: false })
+    void loadOrganizations({ ticks: false })
+  }, 300)
+}
+
 watch(draftOrganization, () => {
-  if (!draftWarehouse.value) {
-    positionOptions.value = []
-    draftPosition.value = null
-    return
-  }
-  void loadPositions(draftWarehouse.value)
+  scheduleDraftFilterReload()
 })
 
 watch(draftPosition, () => {
-  void loadOrganizations()
+  scheduleDraftFilterReload()
 })
 
 watch(draftResponsibleUnit, () => {
-  void loadOrganizations()
-  if (draftWarehouse.value) void loadPositions(draftWarehouse.value)
+  scheduleDraftFilterReload()
 })
 
 function scrollTableToTop() {
@@ -603,18 +647,40 @@ async function loadToCheckAssets(reset = true) {
     assetsHasMore.value = false
     toCheckItems.value = []
     scrollTableToTop()
+    // Let the loading spinner paint before heavy SQLite work (weak devices).
+    await nextTick()
     try {
-      const { items, totalCount } = await listOfflineAssetScans({
+      const listPromise = listOfflineAssetScans({
         ...filters,
         listFilter: listFilter.value,
         limit: TO_CHECK_PAGE_SIZE,
         offset: 0,
       })
+      const countsPromise = countOfflineAssetScans(filters)
+      const [{ items, totalCount }, counts] = await Promise.all([listPromise, countsPromise])
       if (loadId !== listLoadId) return
       toCheckItems.value = items.map(mapOfflineItem)
       assetsOffset.value = toCheckItems.value.length
       assetsHasMore.value = assetsOffset.value < totalCount
-      await refreshAssetCounts()
+      assetsTotal.value = counts.total
+      assetsPending.value = counts.pending
+      assetsScanned.value = counts.scanned
+      if (
+        import.meta.env.DEV &&
+        filters.warehouseId != null &&
+        filters.responsibleUnit?.trim() &&
+        !filters.name &&
+        filters.wPositionId == null
+      ) {
+        void diagnoseOfflineWarehouseUnitCounts({
+          cycleId: filters.cycleId,
+          factoryId: filters.factoryId,
+          warehouseId: filters.warehouseId,
+          responsibleUnit: filters.responsibleUnit,
+        }).then((diag) => {
+          console.info('[scan-filter-diag]', { appliedTotal: counts.total, ...diag })
+        })
+      }
       await nextTick()
       if (loadId !== listLoadId) return
       scrollTableToTop()
@@ -640,18 +706,26 @@ async function loadToCheckAssets(reset = true) {
   const loadId = listLoadId
   loadingMoreAssets.value = true
   try {
+    // Skip COUNT on load-more — chip totals already known; avoids full-table scan each page.
+    const knownTotal =
+      listFilter.value === 'all'
+        ? assetsTotal.value
+        : listFilter.value === 'pending'
+          ? assetsPending.value
+          : assetsScanned.value
     const { items, totalCount } = await listOfflineAssetScans({
       ...filters,
       listFilter: listFilter.value,
       limit: TO_CHECK_PAGE_SIZE,
       offset: assetsOffset.value,
+      skipTotalCount: true,
+      knownTotal,
     })
     if (loadId !== listLoadId) return
     const mapped = items.map(mapOfflineItem)
     toCheckItems.value.push(...mapped)
     assetsOffset.value += mapped.length
     assetsHasMore.value = assetsOffset.value < totalCount
-    await refreshAssetCounts()
   } catch (err) {
     if (loadId !== listLoadId) return
     toast.add({
@@ -702,6 +776,10 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  if (draftFilterReloadTimer) {
+    clearTimeout(draftFilterReloadTimer)
+    draftFilterReloadTimer = null
+  }
   unbindTableScroll()
   void closeLiveScanOverlay()
 })
@@ -735,12 +813,12 @@ function syncOrganizationOverlayWidth() {
 async function onPositionShow() {
   if (!draftWarehouse.value) return
   syncPositionOverlayWidth()
-  await loadPositions(draftWarehouse.value)
+  await loadPositions(draftWarehouse.value, { ticks: true })
 }
 
 async function onOrganizationShow() {
   syncOrganizationOverlayWidth()
-  await loadOrganizations()
+  await loadOrganizations({ ticks: true })
 }
 
 async function openLocationDialog() {
@@ -752,8 +830,8 @@ async function openLocationDialog() {
   await loadWarehouses()
   if (draftWarehouse.value) {
     await Promise.all([
-      loadPositions(draftWarehouse.value),
-      loadOrganizations(),
+      loadPositions(draftWarehouse.value, { ticks: true }),
+      loadOrganizations({ ticks: true }),
       loadResponsibleUnits(),
     ])
   }
@@ -765,7 +843,11 @@ async function restoreLocationDraftFromApplied() {
   draftOrganization.value = organization.value
   draftResponsibleUnit.value = responsibleUnit.value
   if (warehouse.value) {
-    await Promise.all([loadPositions(warehouse.value), loadOrganizations(), loadResponsibleUnits()])
+    await Promise.all([
+      loadPositions(warehouse.value, { ticks: false }),
+      loadOrganizations({ ticks: false }),
+      loadResponsibleUnits(),
+    ])
   } else {
     positionOptions.value = []
   }
@@ -782,40 +864,67 @@ function clearAllLocationFilters() {
   draftOrganization.value = null
   draftResponsibleUnit.value = null
   positionOptions.value = []
-}
-
-function applyLocation() {
-  if (!canApplyLocation.value) return
-
-  if (draftLocationEmpty.value) {
-    warehouse.value = null
-    position.value = null
-    positionLabel.value = null
-    organization.value = null
-    responsibleUnit.value = null
-    locationDialogOpen.value = false
-    unknownBadgeCount.value = 0
-    listFilter.value = 'all'
-    void loadToCheckAssets(true)
-    return
-  }
-
-  warehouse.value = draftWarehouse.value
-  position.value = draftPosition.value
-  // Capture the name now: positionOptions may be filtered / reloaded after applying.
-  positionLabel.value = draftPosition.value
-    ? (positionOptions.value.find((item) => item.value === draftPosition.value)?.label ?? null)
-    : null
-  organization.value = draftOrganization.value
-  responsibleUnit.value = draftResponsibleUnit.value
-  locationDialogOpen.value = false
+  organizationOptions.value = []
+  // Apply clear immediately so the list resets, but keep the dialog open for new picks.
+  warehouse.value = null
+  position.value = null
+  positionLabel.value = null
+  organization.value = null
+  responsibleUnit.value = null
+  unknownBadgeCount.value = 0
   listFilter.value = 'all'
+  invalidateScanProgressCache()
   void loadToCheckAssets(true)
-  void refreshUnknownBadgeCount()
 }
 
-async function loadPositions(warehouseId: string | null = draftWarehouse.value) {
+async function applyLocation() {
+  if (!canApplyLocation.value || applyingLocation.value) return
+
+  applyingLocation.value = true
+  // Show table loading (not filter selects) before closing dialog / SQLite work.
+  loadingAssets.value = true
+  toCheckItems.value = []
+  await nextTick()
+  try {
+    if (draftLocationEmpty.value) {
+      warehouse.value = null
+      position.value = null
+      positionLabel.value = null
+      organization.value = null
+      responsibleUnit.value = null
+      locationDialogOpen.value = false
+      unknownBadgeCount.value = 0
+      listFilter.value = 'all'
+      await nextTick()
+      await loadToCheckAssets(true)
+      return
+    }
+
+    warehouse.value = draftWarehouse.value
+    position.value = draftPosition.value
+    // Capture the name now: positionOptions may be filtered / reloaded after applying.
+    positionLabel.value = draftPosition.value
+      ? (positionOptions.value.find((item) => item.value === draftPosition.value)?.label ?? null)
+      : null
+    organization.value = draftOrganization.value
+    responsibleUnit.value = draftResponsibleUnit.value
+    locationDialogOpen.value = false
+    listFilter.value = 'all'
+    // Close dialog, let the table loading overlay paint, then query.
+    await nextTick()
+    await loadToCheckAssets(true)
+    void refreshUnknownBadgeCount()
+  } finally {
+    applyingLocation.value = false
+  }
+}
+
+async function loadPositions(
+  warehouseId: string | null = draftWarehouse.value,
+  opts?: { ticks?: boolean },
+) {
   const loadId = ++positionLoadId
+  const withTicks = opts?.ticks === true
   if (!warehouseId) return
   const fid = factoryId.value
   if (fid === undefined) {
@@ -867,7 +976,7 @@ async function loadPositions(warehouseId: string | null = draftWarehouse.value) 
   } finally {
     if (loadId === positionLoadId) loadingPositions.value = false
   }
-  if (loadId !== positionLoadId) return
+  if (!withTicks || loadId !== positionLoadId) return
   const cached = cachedScanProgress(warehouseId)
   if (cached) {
     paintPositionTicks(cached)
@@ -915,8 +1024,9 @@ function paintPositionTicks(progress: ScanProgressCache | null) {
   clearDraftPositionIfMissing()
 }
 
-async function loadOrganizations() {
+async function loadOrganizations(opts?: { ticks?: boolean }) {
   const loadId = ++organizationLoadId
+  const withTicks = opts?.ticks === true
   const fid = factoryId.value
   if (fid === undefined) {
     organizationOptions.value = []
@@ -953,7 +1063,8 @@ async function loadOrganizations() {
         const name = item.name?.trim() || ''
         return {
           label: name || code,
-          value: name,
+          // Prefer name; fall back to code so orgs without a name still filter assets.
+          value: name || code,
           complete: false,
         }
       })
@@ -970,7 +1081,7 @@ async function loadOrganizations() {
   } finally {
     if (loadId === organizationLoadId) loadingOrganizations.value = false
   }
-  if (loadId !== organizationLoadId) return
+  if (!withTicks || loadId !== organizationLoadId) return
   const cached = cachedScanProgress(draftWarehouse.value)
   if (cached) {
     paintOrganizationTicks(cached)
@@ -979,18 +1090,19 @@ async function loadOrganizations() {
   void applyOrganizationTicks(loadId)
 }
 
-/** Options = distinct responsibleUnit in downloaded scans; re-read on each open so new BE values appear. */
+/** Options = distinct responsibleUnit in downloaded scans for selected warehouse; re-read on each open. */
 async function loadResponsibleUnits() {
   const loadId = ++responsibleUnitLoadId
   const fid = factoryId.value
   const cycleId = session.value?.cycleId
-  if (fid === undefined || cycleId == null) {
+  const warehouseId = draftWarehouse.value != null ? Number(draftWarehouse.value) : NaN
+  if (fid === undefined || cycleId == null || !Number.isFinite(warehouseId)) {
     responsibleUnitOptions.value = []
     return
   }
   loadingResponsibleUnits.value = true
   try {
-    const names = await listOfflineResponsibleUnits(fid, cycleId)
+    const names = await listOfflineResponsibleUnits(fid, cycleId, warehouseId)
     if (loadId !== responsibleUnitLoadId) return
     responsibleUnitOptions.value = names.map((name) => ({ label: name, value: name }))
     if (
@@ -1076,7 +1188,8 @@ watch(syncPhase, (next, prev) => {
 })
 
 const resultTitle = computed(() => {
-  if (resultAwaitingPositionPick.value) return t('scan.pickWrongPosition')
+  if (resultAwaitingMultiPick.value) return t('scan.pickCorrectLocation')
+  if (resultAwaitingPositionPick.value) return t('scan.pickCorrectLocation')
   if (resultStatus.value === 'duplicate') return t('scan.resultDuplicate')
   if (resultStatus.value === 'notFound') return t('scan.resultNotFound')
   if (resultStatus.value === 'wrongWposition') return t('scan.resultWrongWposition')
@@ -1086,39 +1199,73 @@ const resultTitle = computed(() => {
 const resultWrongPicked = computed(() => Boolean(resultWrongPickId.value))
 
 const resultDialogStatusClass = computed(() => {
-  // Same-factory miss: red while awaiting Select.
-  if (resultAwaitingPositionPick.value) return 'scan-result-wrongWposition'
-  // After Select (pending or already scanned): sea-blue UI; API always WrongWposition.
-  if (resultWrongPicked.value) return 'scan-result-wrongPending'
+  if (resultAwaitingMultiPick.value) return 'scan-result-multiPick'
+  // Same-factory miss / wrong Select awaiting: shared light-gray multiPick dialog.
+  if (resultAwaitingPositionPick.value) return 'scan-result-multiPick'
+  if (resultStatus.value === 'wrongWposition' && !resultWrongPicked.value) {
+    return 'scan-result-multiPick'
+  }
+  // After pick (multi or wrong): WrongWposition → sea-blue; Success/Exist → green/yellow.
+  if (resultWrongPicked.value && resultStatus.value === 'wrongWposition') {
+    return 'scan-result-wrongPending'
+  }
+  if (resultMultiLocationPick.value && resultWrongPicked.value) {
+    return `scan-result-${resultStatus.value}`
+  }
+  if (resultFromPositionPick.value && resultWrongPicked.value) return 'scan-result-wrongPending'
   return `scan-result-${resultStatus.value}`
 })
 
 const resultValueClass = computed(() => {
-  if (resultAwaitingPositionPick.value) return 'scan-status-wrongWposition'
-  if (resultWrongPicked.value) return 'scan-status-wrongPending'
+  if (resultAwaitingMultiPick.value) return 'scan-status-multiPick'
+  if (resultAwaitingPositionPick.value) return 'scan-status-multiPick'
+  if (resultStatus.value === 'wrongWposition' && !resultWrongPicked.value) {
+    return 'scan-status-multiPick'
+  }
+  if (resultWrongPicked.value && resultStatus.value === 'wrongWposition') {
+    return 'scan-status-wrongPending'
+  }
+  if (resultMultiLocationPick.value && resultWrongPicked.value) {
+    return `scan-status-${resultStatus.value}`
+  }
+  if (resultFromPositionPick.value && resultWrongPicked.value) return 'scan-status-wrongPending'
   return `scan-status-${resultStatus.value}`
 })
 
 const showPositionPickSelect = computed(
   () =>
+    resultAwaitingMultiPick.value ||
+    resultMultiLocationPick.value ||
     resultAwaitingPositionPick.value ||
     resultFromPositionPick.value ||
     resultStatus.value === 'wrongWposition',
 )
 
 const showResultDetails = computed(() => {
-  if (resultAwaitingPositionPick.value) return false
+  if (resultAwaitingMultiPick.value || resultAwaitingPositionPick.value) return false
+  if (resultMultiLocationPick.value) return resultWrongPicked.value
   if (resultFromPositionPick.value) return resultWrongPicked.value
   if (resultStatus.value === 'wrongWposition') return resultWrongPicked.value
   return true
 })
 
 const showResultOrigin = computed(
-  () => resultWrongPicked.value && !resultAwaitingPositionPick.value,
+  () =>
+    resultWrongPicked.value &&
+    !resultAwaitingPositionPick.value &&
+    !resultAwaitingMultiPick.value &&
+    (resultFromPositionPick.value || resultStatus.value === 'wrongWposition'),
+)
+
+const showResultCancel = computed(
+  () =>
+    Boolean(resultSticker.value) &&
+    (resultStatus.value === 'duplicate' || resultStatus.value === 'wrongWposition'),
 )
 
 const canConfirmResult = computed(() => {
-  if (resultAwaitingPositionPick.value) return false
+  if (resultAwaitingMultiPick.value || resultAwaitingPositionPick.value) return false
+  if (resultMultiLocationPick.value) return resultWrongPicked.value
   if (resultFromPositionPick.value || resultStatus.value === 'wrongWposition') {
     return resultWrongPicked.value
   }
@@ -1194,8 +1341,8 @@ async function persistLocalProgress(
   await updateOfflineAssetScanProgress(ids, status, count, { scanBy })
   invalidateScanProgressCache()
   if (locationDialogOpen.value && draftWarehouse.value) {
-    void loadPositions(draftWarehouse.value)
-    void loadOrganizations()
+    void loadPositions(draftWarehouse.value, { ticks: false })
+    void loadOrganizations({ ticks: false })
   }
 
   const primary = matches[0]
@@ -1209,18 +1356,19 @@ async function persistLocalProgress(
   const qty = formatQty(count, expect)
   let effective: ScanRowStatus = status as ScanRowStatus
 
+  const idSet = new Set(ids)
   for (const match of matches) {
     effective = applyLocalScanProgress(match, status, qty, scanBy)
   }
   for (const row of toCheckItems.value) {
-    if (row.sticker !== sticker) continue
+    if (!row.id || !idSet.has(row.id)) continue
     effective = applyLocalScanProgress(row, status, qty, scanBy)
   }
 
   if (listFilter.value === 'pending' && effective !== 'pending') {
-    toCheckItems.value = toCheckItems.value.filter((row) => row.sticker !== sticker)
+    toCheckItems.value = toCheckItems.value.filter((row) => !row.id || !idSet.has(row.id))
   } else if (listFilter.value === 'scanned' && effective === 'pending') {
-    toCheckItems.value = toCheckItems.value.filter((row) => row.sticker !== sticker)
+    toCheckItems.value = toCheckItems.value.filter((row) => !row.id || !idSet.has(row.id))
   }
 
   await refreshAssetCounts()
@@ -1234,17 +1382,16 @@ function rowWarehouseId(row: ScanTableRow): number | undefined {
   return row.warehouseId ?? row.asset?.warehouseId ?? undefined
 }
 
-/** Selected warehouse + optional position/org must all match (AND). */
+/** Selected warehouse + position required; org/unit if selected — all AND. */
 async function locationMatches(row: ScanTableRow): Promise<boolean> {
   const selectedWarehouseId = warehouse.value ? Number(warehouse.value) : NaN
   if (Number.isNaN(selectedWarehouseId)) return false
   if (rowWarehouseId(row) !== selectedWarehouseId) return false
 
   const selectedPositionId = position.value ? Number(position.value) : NaN
-  if (!Number.isNaN(selectedPositionId)) {
-    const assetPositionId = row.wPositionId ?? row.asset?.wPositionId
-    if (assetPositionId == null || assetPositionId !== selectedPositionId) return false
-  }
+  if (Number.isNaN(selectedPositionId)) return false
+  const assetPositionId = row.wPositionId ?? row.asset?.wPositionId
+  if (assetPositionId == null || assetPositionId !== selectedPositionId) return false
 
   const orgName = organization.value?.trim()
   if (orgName) {
@@ -1261,7 +1408,7 @@ async function locationMatches(row: ScanTableRow): Promise<boolean> {
   const unitName = responsibleUnit.value?.trim()
   if (unitName) {
     const rowUnit = (row.asset?.responsibleUnit ?? '').trim()
-    if (rowUnit !== unitName) return false
+    if (rowUnit.localeCompare(unitName, undefined, { sensitivity: 'accent' }) !== 0) return false
   }
 
   return true
@@ -1282,43 +1429,17 @@ interface ClassifyOutcome {
   persistMatches: ScanTableRow[]
   /** Same-factory miss: open Select; API always WrongWposition after pick. */
   needsPositionPick?: boolean
-  /**
-   * isComplete + scanBy !== me: mirror BE into SQLite and upload with scanBy=me (no Exist dialog).
-   * isComplete + scanBy === me: Exist dialog path (flag unset).
-   */
-  adoptRemoteComplete?: boolean
-}
-
-function scanResultFromAssetOrFlags(
-  asset: ScanTableRow['asset'],
-  flags: {
-    isComplete?: boolean | null
-    isSuccess?: boolean | null
-    isWarning?: boolean | null
-    isError?: boolean | null
-  },
-): AiScanResultCode {
-  const raw = asset?.scanResult?.trim() || ''
-  if (
-    raw === 'Success' ||
-    raw === 'Ok' ||
-    raw === 'Exist' ||
-    raw === 'Duplicate' ||
-    raw === 'WrongWposition' ||
-    raw === 'NotFound'
-  ) {
-    return raw
-  }
-  return scanResultFromCompletedFlags(flags)
+  /** Hit filter + elsewhere: gray Select; after pick Success/Exist or WrongWposition. */
+  needsMultiLocationPick?: boolean
 }
 
 /**
  * Full-list vatNo classify (both factories):
- * A NotFound | B Success / Exist (same factory + location by flags) |
- * B2 isComplete + other/missing scanBy → adoptRemoteComplete |
- * B3 isComplete + same scanBy → Exist dialog |
- * C same-factory wrong location → needsPositionPick |
- * D other-factory WrongWposition.
+ * A NotFound |
+ * B hit filter + no elsewhere in cycle → Success/Exist direct |
+ * B2 hit filter + elsewhere in cycle (any factory) → gray Select |
+ * C no hit + sameFactory → red Select (needsPositionPick) |
+ * D other-factory only → WrongWposition.
  */
 async function classifyScanResult(matches: ScanTableRow[]): Promise<ClassifyOutcome> {
   if (!matches.length) {
@@ -1326,43 +1447,34 @@ async function classifyScanResult(matches: ScanTableRow[]): Promise<ClassifyOutc
   }
 
   const sessionFactoryId = session.value?.factoryId
-  const currentUserId = session.value?.userId
   const sameFactory = matches.filter((row) => rowFactoryId(row) === sessionFactoryId)
   const otherFactory = matches.filter((row) => rowFactoryId(row) !== sessionFactoryId)
 
   if (sameFactory.length) {
     const locationHits: ScanTableRow[] = []
-    for (const row of sameFactory) {
+    for (const row of matches) {
       if (await locationMatches(row)) locationHits.push(row)
     }
+    // Elsewhere = any cycle row for this vatNo that does not match current filters
+    // (including other factories), not only same-factory rows.
+    const hasElsewhere = matches.length > locationHits.length
 
     if (locationHits.length) {
       const primary = locationHits[0]
-      const flags = {
+      const scanResult = classifyCorrectLocationScan({
         isComplete: primary.asset?.isComplete,
         isSuccess: primary.asset?.isSuccess,
         isWarning: primary.asset?.isWarning,
         isError: primary.asset?.isError,
-      }
-
-      if (isAssetCompletedByFlags(flags)) {
-        const scanResult = scanResultFromAssetOrFlags(primary.asset, flags)
-        if (!isSameScanBy(primary.asset?.scanBy, currentUserId)) {
-          return {
-            scanResult,
-            primary,
-            persistMatches: locationHits,
-            adoptRemoteComplete: true,
-          }
-        }
+      })
+      if (hasElsewhere) {
         return {
-          scanResult: scanResultFromCompletedFlags(flags),
+          scanResult,
           primary,
-          persistMatches: locationHits,
+          persistMatches: matches,
+          needsMultiLocationPick: true,
         }
       }
-
-      const scanResult = classifyCorrectLocationScan(flags)
       return {
         scanResult,
         primary,
@@ -1442,11 +1554,24 @@ function expectCountOf(row: ScanTableRow | null | undefined) {
 const resultIsComplete = ref(false)
 
 const editableResultQty = computed(() => {
-  if (resultAwaitingPositionPick.value) return false
+  if (resultAwaitingMultiPick.value || resultAwaitingPositionPick.value) return false
+  if (resultMultiLocationPick.value) {
+    return (
+      resultWrongPicked.value &&
+      (resultStatus.value === 'duplicate' || resultStatus.value === 'wrongWposition')
+    )
+  }
   // After position pick: always enter scanCount (Dup or Wrong).
   if (resultFromPositionPick.value) return resultWrongPicked.value
   if (resultStatus.value === 'wrongWposition') return resultWrongPicked.value
   return resultIsComplete.value && resultStatus.value === 'duplicate'
+})
+
+const showResultSaveButton = computed(() => {
+  if (resultAwaitingMultiPick.value || resultAwaitingPositionPick.value) return false
+  if (resultMultiLocationPick.value) return resultWrongPicked.value
+  if (resultStatus.value === 'success') return true
+  return editableResultQty.value
 })
 
 function speakScanResult(status: ResultStatus) {
@@ -1476,9 +1601,24 @@ function clearResultOriginFields() {
   resultOriginalOrg.value = ''
 }
 
-function wrongOptionLabel(row: ScanTableRow) {
-  return row.originalWposition || row.asset?.wPosition?.trim() || String(row.wPositionId ?? '')
+async function wrongOptionLabel(row: ScanTableRow) {
+  const factoryId = row.factoryId ?? row.asset?.factoryId
+  const fromAsset = row.asset?.tenantId?.trim() || ''
+  const tenantId =
+    fromAsset ||
+    (factoryId != null ? ((await getOfflineFactoryTenantId(factoryId))?.trim() ?? '') : '')
+  const unit = (row.asset?.responsibleUnit ?? '').trim()
+  const orderCode = (row.orderCode || row.asset?.orderCode || '').trim()
+  const wPosition =
+    row.originalWposition?.trim() ||
+    row.asset?.wPosition?.trim() ||
+    (row.wPositionId != null ? String(row.wPositionId) : '')
+  // return [tenantId, unit, orderCode, wPosition].filter(Boolean).join(' -> ')
+  return [tenantId, unit].filter(Boolean).join(' ')
 }
+
+const currentWarehouseLabel = computed(() => optionLabel(warehouseOptions.value, warehouse.value))
+const currentPositionLabel = computed(() => positionLabel.value?.trim() || '')
 
 async function fillResultDetailsFromRow(status: ResultStatus, row: ScanTableRow) {
   const qty = parseQty(row.qty)
@@ -1494,7 +1634,7 @@ async function fillResultDetailsFromRow(status: ResultStatus, row: ScanTableRow)
   // Placeholder + empty-save fallback (Exist & Wrong): empty input → resultScanMin.
   resultScanMin.value = savedScan
   resultCount.value =
-    status === 'wrongWposition' || (complete && status === 'duplicate') ? null : qty.count
+    status === 'wrongWposition' || (complete && status === 'duplicate') ? null : savedScan
   resultExpect.value = expect
   resultOriginalFactory.value = await resolveFactoryLabel(
     row.factoryId ?? row.asset?.factoryId,
@@ -1509,23 +1649,28 @@ async function fillResultDetailsFromRow(status: ResultStatus, row: ScanTableRow)
   resultOriginalOrg.value = row.orderCode || row.asset?.orderCode?.trim() || ''
 }
 
-async function loadWrongPositionOptions(vatNo: string) {
+async function loadWrongPositionOptions(vatNo: string, opts?: { sameFactoryOnly?: boolean }) {
   resultWrongOptions.value = []
   resultWrongPickId.value = null
   const cycleId = session.value?.cycleId
-  const fid = session.value?.factoryId
-  if (cycleId === undefined || fid == null) return
+  if (cycleId === undefined) return
   loadingWrongOptions.value = true
   try {
-    const items = await lookupOfflineAssetScansByVatNoFactory(cycleId, vatNo, fid)
-    resultWrongOptions.value = items
+    const items = await lookupOfflineAssetScansByVatNo(cycleId, vatNo)
+    let rows = items
       .map(mapOfflineItem)
       .filter((row): row is ScanTableRow & { id: string } => Boolean(row.id))
-      .map((row) => ({
-        label: wrongOptionLabel(row),
+    if (opts?.sameFactoryOnly) {
+      const sessionFactoryId = session.value?.factoryId
+      rows = rows.filter((row) => rowFactoryId(row) === sessionFactoryId)
+    }
+    resultWrongOptions.value = await Promise.all(
+      rows.map(async (row) => ({
+        label: await wrongOptionLabel(row),
         value: row.id,
         row,
-      }))
+      })),
+    )
   } catch {
     resultWrongOptions.value = []
   } finally {
@@ -1536,7 +1681,12 @@ async function loadWrongPositionOptions(vatNo: string) {
 async function onWrongPositionPick(id: string | null) {
   resultWrongPickId.value = id
   if (!id) {
-    if (resultFromPositionPick.value) resultAwaitingPositionPick.value = true
+    if (resultMultiLocationPick.value) {
+      resultAwaitingMultiPick.value = true
+      resultFilterMatched.value = true
+    } else if (resultFromPositionPick.value) {
+      resultAwaitingPositionPick.value = true
+    }
     resultName.value = ''
     resultIsComplete.value = false
     resultCount.value = null
@@ -1547,6 +1697,31 @@ async function onWrongPositionPick(id: string | null) {
   }
   const selected = resultWrongOptions.value.find((item) => item.value === id)
   if (!selected) return
+
+  if (resultMultiLocationPick.value) {
+    const matched = await locationMatches(selected.row)
+    resultFilterMatched.value = matched
+    resultAwaitingMultiPick.value = false
+    if (!matched) {
+      // Picked a place outside current filter → WrongWposition + sea-blue.
+      const nextStatus: ResultStatus = 'wrongWposition'
+      resultStatus.value = nextStatus
+      await fillResultDetailsFromRow(nextStatus, selected.row)
+      speakScanResult(nextStatus)
+      return
+    }
+    const scanResult = classifyCorrectLocationScan({
+      isComplete: selected.row.asset?.isComplete,
+      isSuccess: selected.row.asset?.isSuccess,
+      isWarning: selected.row.asset?.isWarning,
+      isError: selected.row.asset?.isError,
+    })
+    const nextStatus = rowStatusFromScanResult(scanResult)
+    resultStatus.value = nextStatus
+    await fillResultDetailsFromRow(nextStatus, selected.row)
+    speakScanResult(nextStatus)
+    return
+  }
 
   // Wrong-position Select: always WrongWposition for API; UI uses wrongPending (cyan).
   const nextStatus: ResultStatus = 'wrongWposition'
@@ -1559,13 +1734,36 @@ async function onWrongPositionPick(id: string | null) {
 async function openResult(
   status: ResultStatus,
   row: ScanTableRow,
-  opts?: { needsPositionPick?: boolean },
+  opts?: { needsPositionPick?: boolean; needsMultiLocationPick?: boolean },
 ) {
   resultSticker.value = row.sticker
   resultWrongPickId.value = null
   resultWrongOptions.value = []
   resultAwaitingPositionPick.value = false
   resultFromPositionPick.value = false
+  resultMultiLocationPick.value = false
+  resultAwaitingMultiPick.value = false
+  resultFilterMatched.value = true
+
+  if (opts?.needsMultiLocationPick) {
+    resultMultiLocationPick.value = true
+    resultAwaitingMultiPick.value = true
+    resultStatus.value = status
+    resultName.value = ''
+    resultIsComplete.value = false
+    resultCount.value = null
+    resultExpect.value = 1
+    resultScanMin.value = 1
+    clearResultOriginFields()
+    resultOpen.value = true
+    void speakImportantText(
+      t('scan.speakPickCorrectLocation'),
+      ttsLangFromLocale(String(locale.value)),
+    )
+    // Full cycle vatNo locations (all factories) for gray multi-pick.
+    await loadWrongPositionOptions(row.sticker)
+    return
+  }
 
   if (opts?.needsPositionPick) {
     resultFromPositionPick.value = true
@@ -1595,7 +1793,10 @@ async function openResult(
     resultScanMin.value = 1
     clearResultOriginFields()
     resultOpen.value = true
-    speakScanResult(status)
+    void speakImportantText(
+      t('scan.speakPickWrongPosition'),
+      ttsLangFromLocale(String(locale.value)),
+    )
     await loadWrongPositionOptions(row.sticker)
     return
   }
@@ -1635,11 +1836,16 @@ async function persistScan(value: string, kind: ScanResult['kind'], format: stri
   sessionItems.value.unshift(item)
 }
 
+function methodFromKind(kind: 'manual' | 'barcode'): string {
+  return kind === 'manual' ? 'KeyInput' : 'Scan'
+}
+
 async function buildScanCommandPayload(
   row: ScanTableRow | null,
   scanResult: AiScanResultCode,
   scanCount: number,
   vatNo: string,
+  method?: string | null,
 ): Promise<OfflineScanCommandPayload | null> {
   const scanBy = session.value?.userId?.trim() ?? ''
   const cycleId = session.value?.cycleId
@@ -1647,16 +1853,22 @@ async function buildScanCommandPayload(
 
   const sessionFactoryId = session.value?.factoryId
   const asset = row?.asset
-  const factoryTenantId =
-    sessionFactoryId != null ? await getOfflineFactoryTenantId(sessionFactoryId) : null
+  const selectedFactoryId = asset?.factoryId ?? sessionFactoryId ?? 0
+  const isWrong = scanResult === 'WrongWposition'
+  const tenantId = isWrong
+    ? asset?.tenantId?.trim() ||
+    (selectedFactoryId ? await getOfflineFactoryTenantId(selectedFactoryId) : null)
+    : sessionFactoryId != null
+      ? await getOfflineFactoryTenantId(sessionFactoryId)
+      : null
   const expectCount =
     asset?.count != null && asset.count > 0
       ? asset.count
       : parseQty(row?.qty ?? '0/1').expect || 1
 
   return {
-    factoryId: asset?.factoryId ?? sessionFactoryId ?? 0,
-    tenantId: factoryTenantId,
+    factoryId: isWrong ? selectedFactoryId : (asset?.factoryId ?? sessionFactoryId ?? 0),
+    tenantId,
     warehouseId: asset?.warehouseId ?? (warehouse.value ? Number(warehouse.value) : 0),
     wPositionId: asset?.wPositionId ?? (position.value ? Number(position.value) : 0),
     wPosition: asset?.wPosition ?? null,
@@ -1675,6 +1887,7 @@ async function buildScanCommandPayload(
     scanBy,
     scanWPositionId: position.value ? Number(position.value) : null,
     scanWPosition: positionLabel.value,
+    method: method ?? null,
   }
 }
 
@@ -1683,8 +1896,9 @@ async function queueAndMaybeSubmit(
   scanResult: AiScanResultCode,
   scanCount: number,
   vatNo: string,
+  method?: string | null,
 ): Promise<string | null> {
-  const payload = await buildScanCommandPayload(row, scanResult, scanCount, vatNo)
+  const payload = await buildScanCommandPayload(row, scanResult, scanCount, vatNo, method)
   if (!payload) {
     toast.add({
       severity: 'warn',
@@ -1720,6 +1934,7 @@ async function queueAndMaybeSubmit(
         createdBy: payload.scanBy,
         scanWPositionId: payload.scanWPositionId,
         scanWPosition: payload.scanWPosition,
+        method: payload.method,
         image: imageBlob,
       })
       if (res.success === false) return commandId
@@ -1786,11 +2001,12 @@ async function saveCode(
   if (!code || savingCode.value) return null
   savingCode.value = true
   manual.value = ''
+  const method = methodFromKind(kind)
   try {
     await refreshVatNoBeforeClassify(code)
     const matches = await lookupScanMatches(code)
     const outcome = await classifyScanResult(matches)
-    const { scanResult, persistMatches, needsPositionPick, adoptRemoteComplete } = outcome
+    const { scanResult, persistMatches, needsPositionPick, needsMultiLocationPick } = outcome
 
     if (scanResult === 'NotFound' || !outcome.primary) {
       const row: ScanTableRow = {
@@ -1801,13 +2017,13 @@ async function saveCode(
         originalWposition: '',
         status: 'notFound',
       }
-      const payload = await buildScanCommandPayload(row, 'NotFound', 1, code)
+      const payload = await buildScanCommandPayload(row, 'NotFound', 1, code, method)
       if (!payload) {
         toastNeedSession()
         return null
       }
       await persistScan(code, kind, format)
-      const commandId = await queueAndMaybeSubmit(row, 'NotFound', 1, code)
+      const commandId = await queueAndMaybeSubmit(row, 'NotFound', 1, code, method)
       await refreshUnknownBadgeCount()
       await openResult('notFound', row)
       return commandId
@@ -1817,37 +2033,6 @@ async function saveCode(
     const expect = expectCountOf(primary)
     const savedScan = parseQty(primary.qty).count
     const savedOrExpect = savedScan > 0 ? savedScan : expect
-
-    // isComplete + other/missing scanBy: mirror BE into SQLite, upload with scanBy=me (no Exist dialog).
-    if (adoptRemoteComplete && persistMatches.length) {
-      const localStatus =
-        statusFromScanFlags({
-          isComplete: primary.asset?.isComplete,
-          isSuccess: primary.asset?.isSuccess,
-          isWarning: primary.asset?.isWarning,
-          isError: primary.asset?.isError,
-        }) ?? localStatusFromScanResult(scanResult)
-      const displayCount = savedOrExpect
-      const qty = formatQty(displayCount, expect)
-      const status = rowStatusFromScanResult(scanResult)
-      const row: ScanTableRow = {
-        ...primary,
-        qty,
-        status,
-        orderCode: primary.orderCode,
-        originalWposition: primary.asset?.wPosition?.trim() || primary.originalWposition,
-      }
-      for (const match of persistMatches) {
-        match.qty = qty
-        applyLocalScanProgress(match, localStatus, qty)
-      }
-      await persistLocalProgress(persistMatches, localStatus, displayCount)
-      await persistScan(code, kind, format)
-      const commandId = await queueAndMaybeSubmit(row, scanResult, displayCount, code)
-      if (currentScanFilters()) void loadToCheckAssets(true)
-      else await refreshAssetCounts()
-      return commandId
-    }
 
     const status = rowStatusFromScanResult(scanResult)
     const complete = assetIsComplete(primary)
@@ -1865,18 +2050,17 @@ async function saveCode(
       originalWposition: primary.asset?.wPosition?.trim() || primary.originalWposition,
     }
 
-    // Needs position pick / Wrong / complete Dup: defer persist until dialog confirm.
-    // Incomplete Dup/Ok: submit immediately.
+    // Multi/Wrong pick / Success / complete Dup: defer until dialog Save.
     const deferSubmit =
       Boolean(needsPositionPick) ||
+      Boolean(needsMultiLocationPick) ||
       scanResult === 'WrongWposition' ||
+      scanResult === 'Success' ||
       (complete && scanResult === 'Exist')
-    let submitScanCount =
-      scanResult === 'Success' ? savedOrExpect : complete ? scannedCount : expect
 
-    // Persist immediately unless waiting for pick or complete Dup qty input.
     if (!deferSubmit) {
-      const payload = await buildScanCommandPayload(row, scanResult, submitScanCount, code)
+      const submitScanCount = complete ? scannedCount : expect
+      const payload = await buildScanCommandPayload(row, scanResult, submitScanCount, code, method)
       if (!payload) {
         toastNeedSession()
         return null
@@ -1892,11 +2076,15 @@ async function saveCode(
       )
       await persistScan(code, kind, format)
       await openResult(status, row)
-      return await queueAndMaybeSubmit(row, scanResult, submitScanCount, code)
+      return await queueAndMaybeSubmit(row, scanResult, submitScanCount, code, method)
     }
 
+    pendingSubmitMethod.value = method
     await persistScan(code, kind, format)
-    await openResult(status, row, { needsPositionPick: Boolean(needsPositionPick) })
+    await openResult(status, row, {
+      needsPositionPick: Boolean(needsPositionPick),
+      needsMultiLocationPick: Boolean(needsMultiLocationPick),
+    })
     return null
   } finally {
     savingCode.value = false
@@ -1905,11 +2093,26 @@ async function saveCode(
 
 async function saveResultQty() {
   const status = resultStatus.value
-  if (status !== 'duplicate' && status !== 'wrongWposition') return
-  if (resultAwaitingPositionPick.value || !canConfirmResult.value) return
-  if (status === 'duplicate' && !resultFromPositionPick.value && !resultIsComplete.value) return
+  if (status !== 'duplicate' && status !== 'wrongWposition' && status !== 'success') return
   if (
-    (status === 'wrongWposition' || resultFromPositionPick.value) &&
+    resultAwaitingPositionPick.value ||
+    resultAwaitingMultiPick.value ||
+    !canConfirmResult.value
+  ) {
+    return
+  }
+  if (
+    status === 'duplicate' &&
+    !resultFromPositionPick.value &&
+    !resultMultiLocationPick.value &&
+    !resultIsComplete.value
+  ) {
+    return
+  }
+  if (
+    (status === 'wrongWposition' ||
+      resultFromPositionPick.value ||
+      resultMultiLocationPick.value) &&
     !resultWrongPickId.value
   ) {
     return
@@ -1925,7 +2128,12 @@ async function saveResultQty() {
   let persistMatches: ScanTableRow[] = []
   let primary: ScanTableRow | undefined
 
-  if (resultFromPositionPick.value || status === 'wrongWposition') {
+  if (resultMultiLocationPick.value) {
+    const picked = resultWrongOptions.value.find((item) => item.value === resultWrongPickId.value)
+    primary = picked?.row
+    if (!primary) return
+    persistMatches = [primary]
+  } else if (resultFromPositionPick.value || status === 'wrongWposition') {
     const picked = resultWrongOptions.value.find((item) => item.value === resultWrongPickId.value)
     primary = picked?.row
     if (!primary) return
@@ -1945,7 +2153,11 @@ async function saveResultQty() {
   }
 
   const needsEnteredCount =
-    resultFromPositionPick.value || status === 'wrongWposition' || resultIsComplete.value
+    resultFromPositionPick.value ||
+    resultMultiLocationPick.value ||
+    status === 'wrongWposition' ||
+    resultIsComplete.value ||
+    status === 'success'
   // Empty input → resultScanMin (= count/expect); entered value → use as scanCount.
   let scanCount = needsEnteredCount
     ? resultCount.value == null || resultCount.value < 1
@@ -1953,12 +2165,19 @@ async function saveResultQty() {
       : resultCount.value
     : resultExpect.value
   const qty = formatQty(scanCount, resultExpect.value)
-  const scanResult: AiScanResultCode =
-    resultFromPositionPick.value || resultWrongPicked.value || status === 'wrongWposition'
+  const scanResult: AiScanResultCode = resultMultiLocationPick.value
+    ? status === 'wrongWposition'
       ? 'WrongWposition'
       : status === 'duplicate'
         ? 'Exist'
-        : 'WrongWposition'
+        : 'Success'
+    : resultFromPositionPick.value || status === 'wrongWposition'
+      ? 'WrongWposition'
+      : status === 'duplicate'
+        ? 'Exist'
+        : status === 'success'
+          ? 'Success'
+          : 'WrongWposition'
   const localStatus = localStatusFromScanResult(scanResult)
 
   for (const match of persistMatches) {
@@ -1972,7 +2191,8 @@ async function saveResultQty() {
     orderCode: primary.orderCode,
     originalWposition: primary.asset?.wPosition?.trim() || primary.originalWposition,
   }
-  const payload = await buildScanCommandPayload(row, scanResult, scanCount, code)
+  const method = pendingSubmitMethod.value
+  const payload = await buildScanCommandPayload(row, scanResult, scanCount, code, method)
   if (!payload) {
     toastNeedSession()
     return
@@ -1982,7 +2202,11 @@ async function saveResultQty() {
   resultOpen.value = false
   resultAwaitingPositionPick.value = false
   resultFromPositionPick.value = false
-  const commandId = await queueAndMaybeSubmit(row, scanResult, scanCount, code)
+  resultMultiLocationPick.value = false
+  resultAwaitingMultiPick.value = false
+  resultFilterMatched.value = true
+  pendingSubmitMethod.value = null
+  const commandId = await queueAndMaybeSubmit(row, scanResult, scanCount, code, method)
   await bindEvidenceIfMatching(commandId, code)
 }
 
@@ -1990,14 +2214,24 @@ function dismissWrongPositionDialog() {
   resultOpen.value = false
   resultAwaitingPositionPick.value = false
   resultFromPositionPick.value = false
+  resultMultiLocationPick.value = false
+  resultAwaitingMultiPick.value = false
+  resultFilterMatched.value = true
+  pendingSubmitMethod.value = null
 }
 
 function confirmResultDialog() {
-  if (resultFromPositionPick.value || resultStatus.value === 'wrongWposition') {
+  if (
+    resultMultiLocationPick.value ||
+    resultFromPositionPick.value ||
+    resultStatus.value === 'wrongWposition' ||
+    resultStatus.value === 'success'
+  ) {
     void saveResultQty()
     return
   }
   resultOpen.value = false
+  pendingSubmitMethod.value = null
 }
 
 useBarcodeWedge(async (value) => {
@@ -2232,10 +2466,14 @@ async function checkQR() {
         </div>
 
         <div class="mt-4 flex justify-end gap-2">
-          <Button :label="t('common.cancel')" size="large" severity="secondary" @click="closeLocationDialog" />
+          <Button :label="t('common.cancel')" size="large" severity="secondary" :disabled="applyingLocation"
+            @click="closeLocationDialog" />
           <Button :label="t('scan.clearAllFilters')" size="large" severity="secondary" icon="pi pi-filter-slash"
-            :disabled="!canClearDraftLocation" @click="clearAllLocationFilters" />
-          <Button :label="t('scan.apply')" size="large" :disabled="!canApplyLocation" @click="applyLocation" />
+            :disabled="!canClearDraftLocation || applyingLocation || loadingOrganizations || loadingPositions"
+            @click="clearAllLocationFilters" />
+          <Button :label="t('scan.apply')" size="large" :loading="applyingLocation"
+            :disabled="!canApplyLocation || !canClearDraftLocation || applyingLocation || loadingOrganizations || loadingPositions"
+            @click="applyLocation" />
         </div>
       </Dialog>
 
@@ -2335,7 +2573,7 @@ async function checkQR() {
             @update:model-value="manual = String($event ?? '').toUpperCase()" @keydown.enter="submitManualDialog" />
           <label for="manual-input">{{ pendingEvidence ? t('scan.pendingEvidencePlaceholder') :
             t('scan.manualPlaceholder')
-          }}</label>
+            }}</label>
         </FloatLabel>
       </div>
       <div class="mt-4 flex justify-end gap-2">
@@ -2364,38 +2602,59 @@ async function checkQR() {
         <FloatLabel class="scan-result-wrong-pick__field min-w-0 w-full">
           <Select input-id="result-wrong-position" v-model="resultWrongPickId" class="scan-result-wrong-select w-full"
             filter append-to="body" :options="resultWrongOptions" option-label="label" option-value="value" show-clear
-            :loading="loadingWrongOptions" @update:model-value="onWrongPositionPick" />
+            :pt="{
+              overlay: { class: 'scan-result-wrong-select-overlay' },
+              listContainer: { class: 'w-full' },
+              list: { class: 'w-full' },
+              option: { class: 'scan-result-wrong-select-option w-full' },
+              optionLabel: { class: 'scan-result-wrong-select-option-label' },
+              label: { class: 'scan-result-wrong-select-label' },
+            }" :loading="loadingWrongOptions" @update:model-value="onWrongPositionPick" />
           <label for="result-wrong-position">{{ t('scan.pickWrongPositionPlaceholder') }}</label>
         </FloatLabel>
       </div>
-      <div v-if="resultSticker" class="scan-result-row">
+      <div v-if="resultSticker" class="scan-result-row pl-2">
         <p class="scan-result-label">{{ t('scan.sticker') }}</p>
         <p :class="['scan-result-value', resultValueClass]">{{ resultSticker }}</p>
       </div>
       <template v-if="showResultDetails">
-        <div v-if="resultName" class="scan-result-row">
+        <div v-if="resultName" class="scan-result-row pl-2">
           <p class="scan-result-label">{{ t('scan.name') }}</p>
           <p :class="['scan-result-value', resultValueClass]">{{ resultName }}</p>
         </div>
         <template v-if="showResultOrigin">
-          <div v-if="resultOriginalFactory" class="scan-result-row">
-            <p class="scan-result-label">{{ t('scan.originFactory') }}</p>
-            <p :class="['scan-result-value', resultValueClass]">{{ resultOriginalFactory }}</p>
+          <div class="scan-result-loc-group scan-result-loc-group--current">
+            <p class="scan-result-loc-group__title">{{ t('scan.currentLocationGroup') }}</p>
+            <div v-if="currentWarehouseLabel" class="scan-result-row">
+              <p class="scan-result-label">{{ t('scan.currentWarehouse') }}</p>
+              <p :class="['scan-result-value', resultValueClass]">{{ currentWarehouseLabel }}</p>
+            </div>
+            <div v-if="currentPositionLabel" class="scan-result-row">
+              <p class="scan-result-label">{{ t('scan.currentWposition') }}</p>
+              <p :class="['scan-result-value', resultValueClass]">{{ currentPositionLabel }}</p>
+            </div>
           </div>
-          <div v-if="resultOriginalWarehouse" class="scan-result-row">
-            <p class="scan-result-label">{{ t('scan.originWarehouse') }}</p>
-            <p :class="['scan-result-value', resultValueClass]">{{ resultOriginalWarehouse }}</p>
-          </div>
-          <div v-if="resultOriginalPosition" class="scan-result-row">
-            <p class="scan-result-label">{{ t('scan.originalWposition') }}</p>
-            <p :class="['scan-result-value', resultValueClass]">{{ resultOriginalPosition }}</p>
-          </div>
-          <div v-if="resultOriginalOrg" class="scan-result-row">
-            <p class="scan-result-label">{{ t('scan.originOrganization') }}</p>
-            <p :class="['scan-result-value', resultValueClass]">{{ resultOriginalOrg }}</p>
+          <div class="scan-result-loc-group scan-result-loc-group--origin">
+            <p class="scan-result-loc-group__title">{{ t('scan.originLocationGroup') }}</p>
+            <div v-if="resultOriginalFactory" class="scan-result-row">
+              <p class="scan-result-label">{{ t('scan.originFactory') }}</p>
+              <p :class="['scan-result-value', resultValueClass]">{{ resultOriginalFactory }}</p>
+            </div>
+            <div v-if="resultOriginalWarehouse" class="scan-result-row">
+              <p class="scan-result-label">{{ t('scan.originWarehouse') }}</p>
+              <p :class="['scan-result-value', resultValueClass]">{{ resultOriginalWarehouse }}</p>
+            </div>
+            <div v-if="resultOriginalPosition" class="scan-result-row">
+              <p class="scan-result-label">{{ t('scan.originalWposition') }}</p>
+              <p :class="['scan-result-value', resultValueClass]">{{ resultOriginalPosition }}</p>
+            </div>
+            <div v-if="resultOriginalOrg" class="scan-result-row">
+              <p class="scan-result-label">{{ t('scan.originOrganization') }}</p>
+              <p :class="['scan-result-value', resultValueClass]">{{ resultOriginalOrg }}</p>
+            </div>
           </div>
         </template>
-        <div class="scan-result-row">
+        <div class="scan-result-row pl-2">
           <p class="scan-result-label">{{ t('scan.qty') }}</p>
           <div v-if="editableResultQty" class="scan-result-qty">
             <InputNumber input-id="result-qty" v-model="resultCount" class="scan-result-qty-input" :use-grouping="false"
@@ -2406,12 +2665,11 @@ async function checkQR() {
         </div>
       </template>
       <template #footer>
-        <Button v-if="resultSticker && resultStatus !== 'success' && resultStatus !== 'notFound'"
-          :label="t('common.cancel')" size="large" severity="secondary"
-          @click="resultStatus === 'wrongWposition' ? dismissWrongPositionDialog() : confirmResultDialog()" />
-        <Button v-if="editableResultQty" :label="t('common.save')" size="large" :disabled="!canConfirmResult"
+        <Button v-if="showResultCancel" :label="t('common.cancel')" size="large" severity="secondary"
+          @click="dismissWrongPositionDialog()" />
+        <Button v-if="showResultSaveButton" :label="t('common.save')" size="large" :disabled="!canConfirmResult"
           @click="saveResultQty" />
-        <Button v-else :label="t('common.ok')" size="large" :disabled="!canConfirmResult"
+        <Button v-else-if="!resultMultiLocationPick" :label="t('common.ok')" size="large" :disabled="!canConfirmResult"
           @click="confirmResultDialog" />
       </template>
     </Dialog>

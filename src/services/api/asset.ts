@@ -70,6 +70,7 @@ function toAiScanCommandBody(params: CreateAiScanResultRequest): CreateAiScanRes
     scanBy: params.scanBy,
     scanWPositionId: params.scanWPositionId ?? null,
     scanWPosition: params.scanWPosition ?? null,
+    method: params.method ?? null,
   }
 }
 
@@ -92,6 +93,7 @@ function appendScanCommandForm(form: FormData, params: CreateAiScanResultRequest
   form.append('ScanBy', params.scanBy)
   if (params.scanWPositionId != null) form.append('ScanWPositionId', String(params.scanWPositionId))
   if (params.scanWPosition != null) form.append('ScanWPosition', params.scanWPosition)
+  if (params.method != null && params.method !== '') form.append('Method', params.method)
 }
 
 /** Online scan command — always multipart (Swagger IFormFile); Image only when present. */
@@ -146,6 +148,7 @@ export async function syncAiScanResultsBatch(items: SyncAiScanResultItem[]) {
       appendIndexed(form, index, 'ScanWPositionId', String(base.scanWPositionId))
     }
     if (base.scanWPosition != null) appendIndexed(form, index, 'ScanWPosition', base.scanWPosition)
+    if (base.method != null && base.method !== '') appendIndexed(form, index, 'Method', base.method)
     if (item.image) appendIndexed(form, index, 'Image', item.image, 'evidence.jpg')
   })
   const { data } = await http.post<ApiResponse<unknown>>('/sync/sc/syncaisr', form)
@@ -161,6 +164,7 @@ export async function createScanFailLog(params: CreateScanFailLogRequest) {
   form.append('CreatedBy', params.createdBy)
   if (params.scanWPositionId != null) form.append('ScanWPositionId', String(params.scanWPositionId))
   if (params.scanWPosition != null) form.append('ScanWPosition', params.scanWPosition)
+  if (params.method != null && params.method !== '') form.append('Method', params.method)
   if (params.image) {
     form.append('Image', params.image, 'evidence.jpg')
   }
@@ -180,6 +184,7 @@ export async function syncScanFailLogsBatch(items: SyncScanFailLogItem[]) {
       appendIndexed(form, index, 'ScanWPositionId', String(item.scanWPositionId))
     }
     if (item.scanWPosition != null) appendIndexed(form, index, 'ScanWPosition', item.scanWPosition)
+    if (item.method != null && item.method !== '') appendIndexed(form, index, 'Method', item.method)
     if (item.image) appendIndexed(form, index, 'Image', item.image, 'evidence.jpg')
   })
   const { data } = await http.post<ApiResponse<unknown>>('/sync/sc/syncaisfl', form)

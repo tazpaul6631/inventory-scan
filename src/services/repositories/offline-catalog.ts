@@ -88,6 +88,9 @@ export interface OfflineAssetScanFilters {
   listFilter?: OfflineScanListFilter
   limit?: number
   offset?: number
+  /** Skip COUNT(*) on load-more (weak devices); pass knownTotal instead. */
+  skipTotalCount?: boolean
+  knownTotal?: number
 }
 
 export interface OfflineAssetScanItem extends ViewAssetInfoScanResult {
@@ -168,12 +171,11 @@ export async function replaceCycles(rows: ViewCycle[]): Promise<void> {
   })
 }
 
-export async function replaceWarehouses(factoryId: number, rows: ViewWarehouse[]): Promise<void> {
+/** Full replace of offline warehouses (API dump is not factory-scoped). */
+export async function replaceWarehouses(rows: ViewWarehouse[]): Promise<void> {
   const unique = dedupeById(rows, (row) => row.id)
-  const ids = unique.map((row) => row.id).filter((id): id is number => id != null)
   await withTransaction(async () => {
-    await run('DELETE FROM offline_warehouses WHERE factory_id = ?', [factoryId])
-    await deleteByIds('offline_warehouses', ids)
+    await run('DELETE FROM offline_warehouses')
     await executeSet(
       unique
         .filter((row) => row.id != null)
@@ -181,7 +183,7 @@ export async function replaceWarehouses(factoryId: number, rows: ViewWarehouse[]
           statement: `INSERT OR REPLACE INTO offline_warehouses (id, factory_id, name, remark, sno) VALUES (?, ?, ?, ?, ?)`,
           values: [
             row.id!,
-            factoryId,
+            row.factoryId ?? 0,
             row.name?.trim() || null,
             row.remark?.trim() || null,
             row.sno ?? null,
@@ -191,12 +193,11 @@ export async function replaceWarehouses(factoryId: number, rows: ViewWarehouse[]
   })
 }
 
-export async function replacePositions(factoryId: number, rows: ViewArea[]): Promise<void> {
+/** Full replace of offline positions (API dump is not factory-scoped). */
+export async function replacePositions(rows: ViewArea[]): Promise<void> {
   const unique = dedupeById(rows, (row) => row.id)
-  const ids = unique.map((row) => row.id).filter((id): id is number => id != null)
   await withTransaction(async () => {
-    await run('DELETE FROM offline_positions WHERE factory_id = ?', [factoryId])
-    await deleteByIds('offline_positions', ids)
+    await run('DELETE FROM offline_positions')
     await executeSet(
       unique
         .filter((row) => row.id != null)
@@ -206,7 +207,7 @@ export async function replacePositions(factoryId: number, rows: ViewArea[]): Pro
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
           values: [
             row.id!,
-            factoryId,
+            row.factoryId ?? 0,
             row.warehouseId ?? null,
             row.wposition?.trim() || null,
             row.remark?.trim() || null,
@@ -332,18 +333,25 @@ export async function listOfflinePositions(
 
 
 
-/** Distinct responsibleUnit values from downloaded asset scans (factory + cycle). */
+/** Distinct responsibleUnit values from downloaded asset scans (factory + cycle + optional warehouse). */
 export async function listOfflineResponsibleUnits(
   factoryId: number,
   cycleId: number,
+  warehouseId?: number,
 ): Promise<string[]> {
+  const binds: number[] = [factoryId, cycleId]
+  let warehouseSql = ''
+  if (warehouseId != null && Number.isFinite(warehouseId)) {
+    warehouseSql = ' AND warehouse_id = ?'
+    binds.push(warehouseId)
+  }
   const rows = await query<{ name: string }>(
     `SELECT DISTINCT TRIM(responsible_unit) AS name
      FROM offline_asset_scans
      WHERE factory_id = ? AND cycle_id = ?
-       AND TRIM(COALESCE(responsible_unit, '')) <> ''
+       AND TRIM(COALESCE(responsible_unit, '')) <> ''${warehouseSql}
      ORDER BY name COLLATE NOCASE`,
-    [factoryId, cycleId],
+    binds,
   )
   return rows.map((row) => row.name)
 }
@@ -367,7 +375,7 @@ export async function listOfflineOrderCodesByResponsibleUnit(
     `SELECT DISTINCT TRIM(order_code) AS code
      FROM offline_asset_scans
      WHERE factory_id = ? AND cycle_id = ?
-       AND TRIM(COALESCE(responsible_unit, '')) = ?
+       AND TRIM(COALESCE(responsible_unit, '')) = ? COLLATE NOCASE
        AND TRIM(COALESCE(order_code, '')) <> ''${positionSql}`,
     binds,
   )
@@ -471,21 +479,31 @@ function buildAssetScanWhere(params: OfflineAssetScanFilters): {
     binds.push(params.wPositionId)
   }
   if (params.name) {
+    const orgKey = params.name.trim()
+    // Non-correlated IN (name ∪ code) — much cheaper than per-row EXISTS.
     where.push(`(
-      order_code = ?
-      OR order_code IN (
-        SELECT code FROM offline_organizations
-        WHERE factory_id = ? AND name = ? AND code IS NOT NULL AND TRIM(code) != ''
+      TRIM(COALESCE(order_code, '')) = ? COLLATE NOCASE
+      OR TRIM(COALESCE(order_code, '')) IN (
+        SELECT TRIM(name) FROM offline_organizations
+        WHERE factory_id = ?
+          AND (TRIM(name) = ? COLLATE NOCASE OR TRIM(code) = ? COLLATE NOCASE)
+          AND TRIM(COALESCE(name, '')) <> ''
+        UNION
+        SELECT TRIM(code) FROM offline_organizations
+        WHERE factory_id = ?
+          AND (TRIM(name) = ? COLLATE NOCASE OR TRIM(code) = ? COLLATE NOCASE)
+          AND TRIM(COALESCE(code, '')) <> ''
       )
     )`)
-    binds.push(params.name, params.factoryId, params.name)
+    binds.push(orgKey, params.factoryId, orgKey, orgKey, params.factoryId, orgKey, orgKey)
   } else if (params.orderCode) {
-    where.push('order_code = ?')
-    binds.push(params.orderCode)
+    where.push(`TRIM(COALESCE(order_code, '')) = ? COLLATE NOCASE`)
+    binds.push(params.orderCode.trim())
   }
   const unit = params.responsibleUnit?.trim()
   if (unit) {
-    where.push(`TRIM(COALESCE(responsible_unit, '')) = ?`)
+    // Exact match — same as BE /asset/aisrvc query responsibleUnit filter.
+    where.push(`TRIM(COALESCE(responsible_unit, '')) = ? COLLATE NOCASE`)
     binds.push(unit)
   }
 
@@ -569,11 +587,14 @@ export async function listOfflineAssetScans(
   const { where, binds } = buildAssetScanWhere(params)
   const whereSql = where.join(' AND ')
 
-  const countRows = await query<{ c: number }>(
-    `SELECT COUNT(*) as c FROM offline_asset_scans WHERE ${whereSql}`,
-    binds,
-  )
-  const totalCount = Number(countRows[0]?.c ?? 0)
+  let totalCount = params.knownTotal ?? 0
+  if (!params.skipTotalCount) {
+    const countRows = await query<{ c: number }>(
+      `SELECT COUNT(*) as c FROM offline_asset_scans WHERE ${whereSql}`,
+      binds,
+    )
+    totalCount = Number(countRows[0]?.c ?? 0)
+  }
 
   const limit = params.limit
   const offset = params.offset ?? 0
@@ -770,11 +791,19 @@ export async function organizationOwnsOrderCode(
   const code = orderCode?.trim()
   const name = organizationName.trim()
   if (!code || !name) return false
-  if (code === name) return true
+  if (code.localeCompare(name, undefined, { sensitivity: 'accent' }) === 0) return true
   const rows = await query<{ c: number }>(
     `SELECT COUNT(*) as c FROM offline_organizations
-     WHERE factory_id = ? AND name = ? AND code = ?`,
-    [factoryId, name, code],
+     WHERE factory_id = ?
+       AND (
+         TRIM(COALESCE(name, '')) = ? COLLATE NOCASE
+         OR TRIM(COALESCE(code, '')) = ? COLLATE NOCASE
+       )
+       AND (
+         TRIM(COALESCE(code, '')) = ? COLLATE NOCASE
+         OR TRIM(COALESCE(name, '')) = ? COLLATE NOCASE
+       )`,
+    [factoryId, name, name, code, code],
   )
   return Number(rows[0]?.c ?? 0) > 0
 }
@@ -946,6 +975,7 @@ interface PendingScanFailLog {
   createdBy: string
   scanWPositionId?: number | null
   scanWPosition?: string | null
+  method?: string | null
   syncError: string | null
 }
 
@@ -1009,6 +1039,7 @@ export async function listPendingScanFailLogs(
       createdBy,
       scanWPositionId: payload?.scanWPositionId ?? null,
       scanWPosition: payload?.scanWPosition ?? null,
+      method: payload?.method ?? null,
       syncError: row.sync_error,
     })
   }
@@ -1195,6 +1226,95 @@ export async function clearAllAssetScans(): Promise<void> {
   await run('DELETE FROM offline_asset_scans')
 }
 
+/** Row count after offline remap (used to detect under-download vs BE totalCount). */
+export async function countOfflineAssetScansStored(cycleId: number): Promise<number> {
+  const rows = await query<{ c: number }>(
+    `SELECT COUNT(*) as c FROM offline_asset_scans WHERE cycle_id = ?`,
+    [cycleId],
+  )
+  return Number(rows[0]?.c ?? 0)
+}
+
+export type OfflineWarehouseUnitDiagnostics = {
+  warehouseOnly: number
+  unitExact: number
+  unitWithOrderCode: number
+  /** Distinct responsible_unit values in this warehouse that equal unit under NOCASE. */
+  exactUnitLabels: string[]
+  /** Distinct units in warehouse that contain the needle (case-insensitive). */
+  unitLabelsContaining: string[]
+}
+
+/**
+ * Compare warehouse-only vs unit exact vs unit+orderCode OR (same rules as list filter).
+ * Used to explain gaps vs BE (missing rows vs broader BE unit match).
+ */
+export async function diagnoseOfflineWarehouseUnitCounts(params: {
+  cycleId: number
+  factoryId: number
+  warehouseId: number
+  responsibleUnit: string
+}): Promise<OfflineWarehouseUnitDiagnostics> {
+  const unit = params.responsibleUnit.trim()
+  const base = [params.cycleId, params.factoryId, params.warehouseId] as const
+
+  const warehouseOnlyRows = await query<{ c: number }>(
+    `SELECT COUNT(*) as c FROM offline_asset_scans
+     WHERE cycle_id = ? AND factory_id = ? AND warehouse_id = ?`,
+    [...base],
+  )
+
+  const unitExactRows = await query<{ c: number }>(
+    `SELECT COUNT(*) as c FROM offline_asset_scans
+     WHERE cycle_id = ? AND factory_id = ? AND warehouse_id = ?
+       AND TRIM(COALESCE(responsible_unit, '')) = ? COLLATE NOCASE`,
+    [...base, unit],
+  )
+
+  const unitWithOrderCode = await countOfflineAssetScans({
+    cycleId: params.cycleId,
+    factoryId: params.factoryId,
+    warehouseId: params.warehouseId,
+    responsibleUnit: unit,
+  })
+
+  const exactUnitLabels = await query<{ name: string }>(
+    `SELECT DISTINCT TRIM(responsible_unit) AS name
+     FROM offline_asset_scans
+     WHERE cycle_id = ? AND factory_id = ? AND warehouse_id = ?
+       AND TRIM(COALESCE(responsible_unit, '')) = ? COLLATE NOCASE
+       AND TRIM(COALESCE(responsible_unit, '')) <> ''
+     ORDER BY name COLLATE NOCASE`,
+    [...base, unit],
+  )
+
+  const unitLabelsContaining = await query<{ name: string }>(
+    `SELECT DISTINCT TRIM(responsible_unit) AS name
+     FROM offline_asset_scans
+     WHERE cycle_id = ? AND factory_id = ? AND warehouse_id = ?
+       AND TRIM(COALESCE(responsible_unit, '')) <> ''
+       AND INSTR(LOWER(TRIM(responsible_unit)), LOWER(?)) > 0
+     ORDER BY name COLLATE NOCASE`,
+    [...base, unit],
+  )
+
+  return {
+    warehouseOnly: Number(warehouseOnlyRows[0]?.c ?? 0),
+    unitExact: Number(unitExactRows[0]?.c ?? 0),
+    unitWithOrderCode: unitWithOrderCode.total,
+    exactUnitLabels: exactUnitLabels.map((row) => row.name),
+    unitLabelsContaining: unitLabelsContaining.map((row) => row.name),
+  }
+}
+
+/** Read responsibleUnit from API row (camelCase or PascalCase). */
+function readResponsibleUnitFromApiRow(row: ViewAssetInfoScanResult): string | null {
+  const raw = row as ViewAssetInfoScanResult & { ResponsibleUnit?: string | null }
+  const value = raw.responsibleUnit ?? raw.ResponsibleUnit
+  const trimmed = value?.trim()
+  return trimmed || null
+}
+
 /** Upsert — caller should clearAllAssetScans first; OR REPLACE covers page overlap / retry. */
 const APPEND_ASSET_SCAN_SQL = `INSERT OR REPLACE INTO offline_asset_scans (
           id, factory_id, warehouse_id, w_position_id, w_position, vat_no, order_code,
@@ -1230,7 +1350,7 @@ function assetScanInsertValues(
     boolInt(row.isError),
     localScanStatus,
     localScanQty,
-    row.responsibleUnit?.trim() || null,
+    readResponsibleUnitFromApiRow(row),
     localScanAt,
   ]
 }

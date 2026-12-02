@@ -116,6 +116,11 @@ async function ensureOfflineAssetScanResponsibleUnitColumn(): Promise<void> {
     'local_scan_at',
     `ALTER TABLE offline_asset_scans ADD COLUMN local_scan_at INTEGER`,
   )
+  // Speeds warehouse + responsibleUnit filters on large offline catalogs (weak devices).
+  await execute(
+    `CREATE INDEX IF NOT EXISTS idx_offline_asset_scans_wh_unit
+     ON offline_asset_scans(cycle_id, factory_id, warehouse_id, responsible_unit)`,
+  )
 }
 
 async function ensureOfflinePositionCountColumns(): Promise<void> {

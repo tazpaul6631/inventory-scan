@@ -7,21 +7,13 @@ type ScanFlagFields = {
 
 /**
  * Correct factory+warehouse+position: Success vs Exist from asset flags.
- * - !isComplete → Success
- * - isComplete+isError, !isWarning → Success (recover Wrong → correct)
- * - isComplete+isError+isWarning → Exist
- * - isComplete+isSuccess → Exist
- * - isComplete+isWarning → Exist
+ * - !isComplete → Success (nobody scanned yet)
+ * - isComplete + (isSuccess | isWarning) → Exist (already Success or Exist)
+ * - isComplete + neither (typically after WrongWposition/isError) → Success (recover)
  */
 export function classifyCorrectLocationScan(flags: ScanFlagFields): 'Success' | 'Exist' {
-  const complete = flags.isComplete === true
-  const isError = flags.isError === true
-  const isWarning = flags.isWarning === true
-  const isSuccess = flags.isSuccess === true
-
-  if (!complete) return 'Success'
-  if (isError) return isWarning ? 'Exist' : 'Success'
-  if (isSuccess || isWarning) return 'Exist'
+  if (flags.isComplete !== true) return 'Success'
+  if (flags.isSuccess === true || flags.isWarning === true) return 'Exist'
   return 'Success'
 }
 
@@ -32,25 +24,8 @@ export function isAssetCompletedByFlags(flags: ScanFlagFields): boolean {
 }
 
 /**
- * True only when both sides are non-empty and equal.
- * Missing scanBy → not same user (adopt path, not Exist).
- */
-export function isSameScanBy(
-  scanBy: string | null | undefined,
-  currentUserId: string | null | undefined,
-): boolean {
-  const by = scanBy?.trim() || ''
-  const me = currentUserId?.trim() || ''
-  if (!by || !me) return false
-  return by === me
-}
-
-/**
  * Map a completed asset at the **correct** location for re-scan / offline sync rewrite.
- * Same rules as classifyCorrectLocationScan:
- * - isError + !isWarning → Success (recover Wrong → correct position)
- * - isWarning / isSuccess → Exist
- * WrongWposition is only for location miss paths, not this helper.
+ * Same rules as classifyCorrectLocationScan. WrongWposition is only for location miss paths.
  */
 export function scanResultFromCompletedFlags(
   flags: ScanFlagFields,

@@ -17,9 +17,12 @@ interface PageFetchProgress {
 }
 
 /**
- * Walk paginated APIs until hasNextPage is false (or items empty).
+ * Walk paginated APIs until the last page is consumed.
  * Calls onPage after each successful page so callers can persist incrementally.
  * Prefetches page N+1 while onPage handles page N (depth 1).
+ *
+ * Continues while downloaded < totalCount even when the next page is short
+ * (e.g. 19 leftover rows) — otherwise offline remap silently under-downloads.
  */
 export async function fetchAllPages<T>(
   fetchPage: (page: number, pageSize: number) => Promise<{
@@ -53,11 +56,19 @@ export async function fetchAllPages<T>(
     totalPage = Math.max(1, Number(data?.totalPage ?? computedTotalPage))
     downloaded += items.length
 
+    const expectedPages = Math.max(
+      totalPage,
+      totalCount > 0 ? Math.ceil(totalCount / pageSize) || 1 : 1,
+    )
+    // Keep going for short final pages when BE totalCount says more remain.
     const hasNext =
-      data?.hasNextPage === true ||
-      (data?.hasNextPage !== false && items.length >= pageSize && page < totalPage)
+      items.length > 0 &&
+      page <= expectedPages + 2 &&
+      (data?.hasNextPage === true ||
+        page < totalPage ||
+        (Number.isFinite(totalCount) && totalCount > 0 && downloaded < totalCount))
 
-    if (hasNext && items.length > 0) {
+    if (hasNext) {
       pending = fetchPage(page + 1, pageSize)
     }
 
@@ -73,7 +84,7 @@ export async function fetchAllPages<T>(
       all.push(...items)
     }
 
-    if (!hasNext || items.length === 0) {
+    if (!hasNext) {
       break
     }
     page += 1

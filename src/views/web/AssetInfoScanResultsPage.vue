@@ -223,7 +223,6 @@ async function loadwPositionOptions() {
   loadingwPosition.value = true
   try {
     const res = await getAreaList({
-      ...(factoryId.value != null ? { factoryId: factoryId.value } : {}),
       ...(warehouseId.value != null ? { warehouseId: warehouseId.value } : {}),
     })
     if (key !== wPositionKey()) return
@@ -249,7 +248,6 @@ async function loadScanWPositionOptions() {
   loadingScanWPosition.value = true
   try {
     const res = await getAreaList({
-      ...(factoryId.value != null ? { factoryId: factoryId.value } : {}),
       ...(warehouseId.value != null ? { warehouseId: warehouseId.value } : {}),
     })
     if (key !== wPositionKey()) return

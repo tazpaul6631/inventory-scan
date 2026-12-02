@@ -119,6 +119,8 @@ export interface CreateAiScanResultRequest {
   /** Position the user had selected when scanning (not the asset's original position). */
   scanWPositionId?: number | null
   scanWPosition?: string | null
+  /** How the code was entered: "Scan" (camera/wedge) or "KeyInput" (manual). */
+  method?: string | null
 }
 
 /** Online create may attach Image as binary; sync batch uses optional IFormFile Blob. */
@@ -138,6 +140,8 @@ export interface CreateScanFailLogRequest {
   createdBy: string
   scanWPositionId?: number | null
   scanWPosition?: string | null
+  /** How the code was entered: "Scan" (camera/wedge) or "KeyInput" (manual). */
+  method?: string | null
   image?: Blob | null
 }
 
@@ -148,5 +152,7 @@ export interface SyncScanFailLogItem {
   createdBy: string
   scanWPositionId?: number | null
   scanWPosition?: string | null
+  /** How the code was entered: "Scan" (camera/wedge) or "KeyInput" (manual). */
+  method?: string | null
   image?: Blob | null
 }

@@ -11,6 +11,7 @@ import { readApiFailure } from '@/services/api/error'
 import {
   appendAssetScanPage,
   clearAllAssetScans,
+  countOfflineAssetScansStored,
   replaceOrganizations,
   replacePositions,
   replaceWarehouses,
@@ -135,10 +136,10 @@ function finishStep(key: OfflineDownloadKey) {
   item.detail = i18n.global.t('offlineDownload.done')
 }
 
-async function downloadWarehouses(factoryId: number) {
+async function downloadWarehouses() {
   const item = beginStep('warehouses')
-  const collected: Parameters<typeof replaceWarehouses>[1] = []
-  await fetchAllPages((page, pageSize) => baseQueryWarehouseResult({ factoryId, page, pageSize }), {
+  const collected: Parameters<typeof replaceWarehouses>[0] = []
+  await fetchAllPages((page, pageSize) => baseQueryWarehouseResult({ page, pageSize }), {
     pageSize: CATALOG_PAGE_SIZE,
     onPage: async (rows, progress) => {
       collected.push(...rows)
@@ -156,15 +157,15 @@ async function downloadWarehouses(factoryId: number) {
       )
     },
   })
-  await replaceWarehouses(factoryId, collected)
+  await replaceWarehouses(collected)
   finishStep('warehouses')
 }
 
-async function downloadPositions(factoryId: number) {
+async function downloadPositions() {
   const item = beginStep('positions')
   item.percent = 10
   item.detail = ''
-  const res = await getAreaList({ factoryId })
+  const res = await getAreaList()
   if (res.success === false) {
     throw new Error(res.message?.trim() || i18n.global.t('offlineDownload.error'))
   }
@@ -173,7 +174,7 @@ async function downloadPositions(factoryId: number) {
   )
   item.percent = 70
   item.detail = formatProgress(rows.length, rows.length, 1, 1)
-  await replacePositions(factoryId, rows)
+  await replacePositions(rows)
   item.percent = 100
   finishStep('positions')
 }
@@ -211,7 +212,8 @@ async function downloadAssetScans(cycleId: number) {
   // Short per-call SQLite txns (clear + each page). Do not wrap HTTP paging in
   // one long withTransaction — Android Capacitor SQLite drops the outer txn.
   await clearAllAssetScans()
-  await fetchAllPages(
+  // Full cycle dump — BE basequeryresult is cycle-scoped (no factoryId).
+  const { totalCount } = await fetchAllPages(
     (page, pageSize) => baseQueryAssetInfoScanViewResult({ cycleId, page, pageSize }),
     {
       pageSize: ASSET_SCAN_PAGE_SIZE,
@@ -232,6 +234,15 @@ async function downloadAssetScans(cycleId: number) {
       },
     },
   )
+  const stored = await countOfflineAssetScansStored(cycleId)
+  if (totalCount > 0 && stored < totalCount) {
+    throw new Error(
+      i18n.global.t('offlineDownload.incompleteAssetScans', {
+        stored,
+        total: totalCount,
+      }),
+    )
+  }
   finishStep('assetScans')
 }
 
@@ -239,8 +250,8 @@ async function runKey(key: OfflineDownloadKey) {
   const ctx = context.value
   if (!ctx) throw new Error(i18n.global.t('offlineDownload.missingContext'))
   try {
-    if (key === 'warehouses') await downloadWarehouses(ctx.factoryId)
-    else if (key === 'positions') await downloadPositions(ctx.factoryId)
+    if (key === 'warehouses') await downloadWarehouses()
+    else if (key === 'positions') await downloadPositions()
     else if (key === 'organizations') await downloadOrganizations(ctx.factoryId)
     else if (key === 'assetScans') await downloadAssetScans(ctx.cycleId)
     else {

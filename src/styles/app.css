@@ -1413,28 +1413,110 @@ body {
   background: #f6cfcb;
 }
 
-/* Wrong-position first scan after Select (pending row) — sea blue / cyan */
+/* Wrong dialog — sai (đỏ): header + sticker/name/qty ngoài loc-group */
 .scan-result-dialog.scan-result-wrongPending,
 .scan-result-dialog.scan-result-wrongPending .p-dialog {
-  border: 2px solid #0284c7;
-  background: #e0f2fe;
+  border: 2px solid #c0392b;
+  background: #fdecea;
 }
 
 .scan-result-dialog.scan-result-wrongPending .p-dialog-header {
-  color: #0369a1;
-  background: #bae6fd;
+  color: #c0392b;
+  background: #f6cfcb;
 }
 
 .scan-status-wrongPending {
-  color: #0369a1;
+  color: #c0392b;
   font-weight: 600;
+}
+
+/* Multi-location Success/Exist: gray Select awaiting pick */
+.scan-result-dialog.scan-result-multiPick,
+.scan-result-dialog.scan-result-multiPick .p-dialog {
+  border: 2px solid #94a3b8;
+  background: #f1f5f9;
+}
+
+.scan-result-dialog.scan-result-multiPick .p-dialog-header {
+  color: #475569;
+  background: #e2e8f0;
+}
+
+.scan-status-multiPick {
+  color: #475569;
+  font-weight: 600;
+}
+
+/* Multi pick chose a location that does not match current filters — red UI, API still Success/Exist */
+.scan-result-dialog.scan-result-filterMiss,
+.scan-result-dialog.scan-result-filterMiss .p-dialog {
+  border: 2px solid #dc2626;
+  background: #fef2f2;
+}
+
+.scan-result-dialog.scan-result-filterMiss .p-dialog-header {
+  color: #b91c1c;
+  background: #fecaca;
+}
+
+.scan-status-filterMiss {
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.scan-result-dialog .scan-result-loc-group {
+  margin: 0 0 0.75rem;
+  padding: 0.55rem 0.65rem 0.25rem;
+  border-radius: 0.5rem;
+  border: 1px solid transparent;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.scan-result-dialog .scan-result-loc-group__title {
+  margin: 0 0 0.45rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.scan-result-dialog .scan-result-loc-group .scan-result-row:last-child {
+  margin-bottom: 0.35rem;
+}
+
+/* Vị trí hiện tại — xanh biển (nền + text, đè wrongPending đỏ) */
+.scan-result-dialog .scan-result-loc-group--current {
+  background: #fef2f2;
+  border-color: #dc2626;
+}
+
+.scan-result-dialog .scan-result-loc-group--current .scan-result-loc-group__title,
+.scan-result-dialog .scan-result-loc-group--current .scan-result-label,
+.scan-result-dialog .scan-result-loc-group--current .scan-result-value,
+.scan-result-dialog .scan-result-loc-group--current .scan-status-wrongPending,
+.scan-result-dialog .scan-result-loc-group--current .scan-status-wrongWposition {
+  color: #dc2626;
+}
+
+/* Vị trí gốc — xanh lá */
+.scan-result-dialog .scan-result-loc-group--origin {
+  background: #dcfce7;
+  border-color: #16a34a;
+}
+
+.scan-result-dialog .scan-result-loc-group--origin .scan-result-loc-group__title,
+.scan-result-dialog .scan-result-loc-group--origin .scan-result-label,
+.scan-result-dialog .scan-result-loc-group--origin .scan-result-value,
+.scan-result-dialog .scan-result-loc-group--origin .scan-status-wrongPending,
+.scan-result-dialog .scan-result-loc-group--origin .scan-status-wrongWposition {
+  color: #15803d;
 }
 
 .scan-result-dialog .scan-result-row {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  margin: 0 0 0.75rem;
+  margin: 0 0 0.5rem;
   min-width: 0;
   max-width: 100%;
 }
@@ -1469,13 +1551,49 @@ body {
   width: 100%;
   max-width: 100%;
   min-width: 0;
+  height: auto;
+  min-height: 2.5rem;
+  align-items: flex-start;
 }
 
-.scan-result-dialog .scan-result-wrong-select .p-select-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.scan-result-dialog .scan-result-wrong-select .p-select-label,
+.scan-result-wrong-select-label,
+.scan-result-wrong-select-overlay .p-select-option,
+.scan-result-wrong-select-overlay .p-select-option-label,
+.scan-result-wrong-select-option,
+.scan-result-wrong-select-option-label {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: unset;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+  max-width: 100%;
+}
+
+.scan-result-dialog .scan-result-wrong-select .p-select-label,
+.scan-result-wrong-select-label {
+  padding-block: 0.45rem;
   font-size: 16px;
+}
+
+.scan-result-wrong-select-overlay.p-select-overlay {
+  box-sizing: border-box;
+  overflow-x: hidden;
+}
+
+.scan-result-wrong-select-overlay .p-select-list-container,
+.scan-result-wrong-select-overlay .p-select-list {
+  width: 100%;
+  max-width: 100%;
+}
+
+.scan-result-wrong-select-overlay .p-select-list,
+.scan-result-wrong-select-overlay .p-select-option,
+.scan-result-wrong-select-option {
+  align-items: flex-start;
+  height: auto;
+  max-width: 100%;
 }
 
 .scan-result-dialog .scan-result-row--qty {
