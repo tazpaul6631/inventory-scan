@@ -1,6 +1,6 @@
 import { computed, reactive, ref } from 'vue'
 import { i18n } from '@/i18n'
-import { baseQueryAssetInfoScanViewResult } from '@/services/api/asset'
+import { getAssetInfoScanBaseList } from '@/services/api/asset'
 import {
   baseQueryOrganizationResult,
   baseQueryWarehouseResult,
@@ -12,11 +12,13 @@ import {
   appendAssetScanPage,
   clearAllAssetScans,
   countOfflineAssetScansStored,
+  listOfflinePositionIdsWithReality,
   replaceOrganizations,
   replacePositions,
   replaceWarehouses,
 } from '@/services/repositories/offline-catalog'
 import { withBulkWrite } from '@/storage/database'
+import type { ViewAssetInfoScanResult } from '@/types/api'
 
 export type OfflineDownloadKey = 'warehouses' | 'positions' | 'organizations' | 'assetScans'
 type OfflineItemState = 'pending' | 'loading' | 'done' | 'error'
@@ -54,7 +56,7 @@ const LABEL_KEYS: Record<OfflineDownloadKey, string> = {
 }
 
 const CATALOG_PAGE_SIZE = 1000
-const ASSET_SCAN_PAGE_SIZE = 1000
+const ASSET_SCAN_WRITE_CHUNK = 1000
 
 function makeItem(key: OfflineDownloadKey): OfflineItemProgress {
   return {
@@ -169,9 +171,7 @@ async function downloadPositions() {
   if (res.success === false) {
     throw new Error(res.message?.trim() || i18n.global.t('offlineDownload.error'))
   }
-  const rows = (res.data ?? []).filter(
-    (row) => row.realityCount != null && row.realityCount !== 0,
-  )
+  const rows = (res.data ?? []).filter((row) => Number(row.realityCount) > 0)
   item.percent = 70
   item.detail = formatProgress(rows.length, rows.length, 1, 1)
   await replacePositions(rows)
@@ -207,43 +207,57 @@ async function downloadOrganizations(factoryId: number) {
   finishStep('organizations')
 }
 
+function parseBaseListRows(data: unknown): ViewAssetInfoScanResult[] {
+  if (Array.isArray(data)) return data as ViewAssetInfoScanResult[]
+  if (data && typeof data === 'object' && Array.isArray((data as { items?: unknown }).items)) {
+    return (data as { items: ViewAssetInfoScanResult[] }).items
+  }
+  return []
+}
+
 async function downloadAssetScans(cycleId: number) {
   const item = beginStep('assetScans')
-  // Short per-call SQLite txns (clear + each page). Do not wrap HTTP paging in
+  // Short per-call SQLite txns (clear + each position). Do not wrap HTTP in
   // one long withTransaction — Android Capacitor SQLite drops the outer txn.
   await clearAllAssetScans()
-  // Full cycle dump — BE basequeryresult is cycle-scoped (no factoryId).
-  const { totalCount } = await fetchAllPages(
-    (page, pageSize) => baseQueryAssetInfoScanViewResult({ cycleId, page, pageSize }),
-    {
-      pageSize: ASSET_SCAN_PAGE_SIZE,
-      onPage: async (rows, progress) => {
-        await appendAssetScanPage(cycleId, rows)
-        item.percent = percentFromProgress(
-          progress.downloaded,
-          progress.totalCount,
-          progress.page,
-          progress.totalPage,
-        )
-        item.detail = formatProgress(
-          progress.downloaded,
-          progress.totalCount,
-          progress.page,
-          progress.totalPage,
-        )
-      },
-    },
-  )
-  const stored = await countOfflineAssetScansStored(cycleId)
-  if (totalCount > 0 && stored < totalCount) {
-    throw new Error(
-      i18n.global.t('offlineDownload.incompleteAssetScans', {
-        stored,
-        total: totalCount,
-      }),
-    )
+
+  const positionIds = await listOfflinePositionIdsWithReality()
+  let downloaded = 0
+  let duplicateRows = 0
+
+  for (let index = 0; index < positionIds.length; index += 1) {
+    const wPositionId = positionIds[index]!
+    const res = await getAssetInfoScanBaseList({ cycleId, wPositionId })
+    if (res.success === false) {
+      throw new Error(res.message?.trim() || i18n.global.t('offlineDownload.error'))
+    }
+    const rows = parseBaseListRows(res.data)
+    for (let offset = 0; offset < rows.length; offset += ASSET_SCAN_WRITE_CHUNK) {
+      const stats = await appendAssetScanPage(
+        cycleId,
+        rows.slice(offset, offset + ASSET_SCAN_WRITE_CHUNK),
+      )
+      downloaded += stats.received
+      duplicateRows += stats.pageDupOfflineKeys
+    }
+    const done = index + 1
+    item.percent = Math.min(99, Math.max(5, Math.round((done / positionIds.length) * 100)))
+    item.detail = i18n.global.t('offlineDownload.positionProgress', {
+      done,
+      total: positionIds.length,
+      rows: downloaded,
+    })
   }
+
   finishStep('assetScans')
+  if (duplicateRows > 0) {
+    const stored = await countOfflineAssetScansStored(cycleId)
+    item.detail = i18n.global.t('offlineDownload.assetScansDeduped', {
+      stored,
+      downloaded,
+      duplicates: duplicateRows,
+    })
+  }
 }
 
 async function runKey(key: OfflineDownloadKey) {

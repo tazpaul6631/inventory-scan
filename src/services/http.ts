@@ -3,6 +3,8 @@ import { useSettingsStore } from '@/stores/settings'
 import { useNetworkStore } from '@/stores/network'
 import { useAuthStore } from '@/stores/auth'
 import { resolveApiUrl } from '@/services/repositories/settings'
+import { isNetworkFailure } from '@/services/api/error'
+import { notifyApiReachable, notifyApiUnreachable } from '@/composables/usePositionHub'
 import { trError } from '@/i18n'
 
 export const http = axios.create({
@@ -25,8 +27,14 @@ http.interceptors.request.use((config) => {
 })
 
 http.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    notifyApiReachable()
+    return response
+  },
   (error) => {
+    if (isNetworkFailure(error)) {
+      notifyApiUnreachable()
+    }
     const status = axios.isAxiosError(error) ? error.response?.status : undefined
     const url = axios.isAxiosError(error) ? String(error.config?.url ?? '') : ''
     const isAuthCall = url.includes('/user/uc/validate') || url.includes('/user/uc/logout')

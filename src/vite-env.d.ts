@@ -7,6 +7,10 @@ interface ImportMetaEnv {
   readonly VITE_APP_SHELL?: string
   /** Production website origin; native opens these outside the WebView. */
   readonly VITE_PUBLIC_WEB_ORIGIN?: string
+  /** SignalR hub path under API origin (default `/hubs/position`). */
+  readonly VITE_SIGNALR_HUB_PATH?: string
+  /** Server-push method name on PositionHub (default `ReceiveAssetScan`). */
+  readonly VITE_SIGNALR_POSITION_EVENT?: string
 }
 
 interface ImportMeta {

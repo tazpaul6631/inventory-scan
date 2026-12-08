@@ -1,4 +1,5 @@
 import { baseQueryAssetInfoScanViewResult } from '@/services/api/asset'
+import { normalizeVatNo } from '@/utils/format'
 import { fetchAllPages } from '@/services/api/paging'
 import { mergeAssetScanPageFromServer } from '@/services/repositories/offline-catalog'
 
@@ -8,8 +9,8 @@ const VATNO_REFRESH_TIMEOUT_MS = 3000
 
 const inFlight = new Map<string, Promise<boolean>>()
 
-function flightKey(cycleId: number, vatNo: string, takeServerLocal: boolean): string {
-  return `${cycleId}\0${vatNo}\0${takeServerLocal ? '1' : '0'}`
+function flightKey(cycleId: number, vatNo: string, takeServerLocal: boolean, waitForMerge: boolean): string {
+  return `${cycleId}\0${vatNo}\0${takeServerLocal ? '1' : '0'}\0${waitForMerge ? 'wait' : 'cap'}`
 }
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -58,23 +59,27 @@ export async function refreshOfflineAssetScansByVatNo(
   cycleId: number,
   vatNo: string,
   options?: {
-    timeoutMs?: number
+    /** `null` waits until every page is merged. Omitted uses the short scanner cap. */
+    timeoutMs?: number | null
     /** After own sync OK — seed local_scan_* from server. Pre-classify keeps local progress. */
     takeServerLocal?: boolean
   },
 ): Promise<boolean> {
-  const code = vatNo.trim()
+  const code = normalizeVatNo(vatNo)
   if (!code || !Number.isFinite(cycleId)) return false
   const takeServerLocal = options?.takeServerLocal === true
+  const waitForMerge = options?.timeoutMs === null
   const timeoutMs = options?.timeoutMs ?? VATNO_REFRESH_TIMEOUT_MS
-  const key = flightKey(cycleId, code, takeServerLocal)
+  const key = flightKey(cycleId, code, takeServerLocal, waitForMerge)
 
   const existing = inFlight.get(key)
   if (existing) return existing
 
   const run = (async (): Promise<boolean> => {
     try {
-      await withTimeout(fetchAndMergeVatNo(cycleId, code, takeServerLocal), timeoutMs)
+      const merge = fetchAndMergeVatNo(cycleId, code, takeServerLocal)
+      if (waitForMerge) await merge
+      else await withTimeout(merge, timeoutMs)
       return true
     } catch {
       return false

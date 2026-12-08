@@ -120,7 +120,7 @@ onUnmounted(() => {
     <p>{{ t('auth.sessionExpired') }}</p>
     <p>{{ t('auth.redirectIn', { seconds: countdown }) }}</p>
   </Dialog>
-  <div v-if="!ready" class="grid min-h-dvh place-items-center gap-3 text-mint"
+  <div v-if="!ready" class="grid min-h-[var(--app-height,100dvh)] place-items-center gap-3 text-mint"
     :style="{ padding: 'var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left)' }">
     <ProgressSpinner />
     <div>{{ t('app.booting') }}</div>

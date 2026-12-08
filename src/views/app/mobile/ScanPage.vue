@@ -18,13 +18,18 @@ import {
   forcePreferLiveScan,
   isScanCanceled,
   preferLiveScan,
-  scanOnce,
+  scanAll,
   scanOnceLive,
 } from '@/adapters/barcode'
 import { useAuthStore } from '@/stores/auth'
 import { useNetworkStore } from '@/stores/network'
-import { createAiScanResult, createScanFailLog } from '@/services/api/asset'
+import {
+  createAiScanResult,
+  createScanFailLog,
+  getAssetInfoScanBaseList,
+} from '@/services/api/asset'
 import { readApiFailure } from '@/services/api/error'
+import type { AssetQueryResultRequest } from '@/types/api'
 import { classifyCorrectLocationScan } from '@/services/offline/classifyCorrectLocation'
 import { refreshOfflineAssetScansByVatNo } from '@/services/offline/refreshAssetScansByVatNo'
 import {
@@ -45,9 +50,7 @@ import {
   getOfflineWarehouseName,
   listOfflineAssetScans,
   listOfflineAssetProgressBuckets,
-  listOfflineOrderCodesByResponsibleUnit,
   listOfflineOrganizations,
-  listOfflinePositionIdsByScanFilters,
   listOfflinePositions,
   listOfflineResponsibleUnits,
   countOfflineUnknownScanCodes,
@@ -58,6 +61,8 @@ import {
   lookupOfflineAssetScansByVatNo,
   markScanCommandSynced,
   organizationOwnsOrderCode,
+  deleteOfflineAssetScansByLocation,
+  mergeAssetScanPageFromServer,
   mergeScanFlags,
   statusFromScanFlags,
   updateOfflineAssetScanProgress,
@@ -70,6 +75,8 @@ import {
   type OfflineUnknownScanCode,
 } from '@/services/repositories/offline-catalog'
 import { useOfflineScanCommandSync } from '@/composables/useOfflineScanCommandSync'
+import { usePositionHub } from '@/composables/usePositionHub'
+import { normalizeVatNo } from '@/utils/format'
 import { formatVietnamDateTime } from '@/utils/localDateTime'
 import { speakImportantText, ttsLangFromLocale } from '@/utils/speakImportantText'
 import type { AiScanResultCode, ViewAssetInfoScanResult } from '@/types/api'
@@ -107,6 +114,302 @@ const { t, locale } = useI18n()
 const toast = useToast()
 const { session } = storeToRefs(useAuthStore())
 const { online } = storeToRefs(useNetworkStore())
+const {
+  syncAppliedGroup,
+  stop: stopPositionHub,
+  on: onPositionHub,
+  off: offPositionHub,
+  onResync: onPositionHubResync,
+  bindAppResume,
+  unbindAppResume,
+} = usePositionHub()
+
+/** BE Clients.Group.SendAsync name (default ReceiveAssetScan). */
+const POSITION_HUB_PUSH_EVENT = (
+  import.meta.env.VITE_SIGNALR_POSITION_EVENT || 'ReceiveAssetScan'
+).trim()
+
+let offPositionHubResync: (() => void) | null = null
+let resyncFetchInFlight = false
+
+/**
+ * Keep SignalR desired group in sync with applied filter.
+ * Offline: still set desiredGroup (hub resumeSync joins later) — do NOT stop().
+ */
+async function syncPositionHubFromAppliedFilter() {
+  if (!session.value) {
+    await syncAppliedGroup(null)
+    return
+  }
+  const factoryIdNum = session.value.factoryId
+  const cycleIdNum = session.value.cycleId
+  const warehouseIdNum = warehouse.value ? Number(warehouse.value) : NaN
+  const wPositionIdNum = position.value ? Number(position.value) : NaN
+  if (
+    factoryIdNum == null ||
+    cycleIdNum == null ||
+    !Number.isFinite(warehouseIdNum) ||
+    !Number.isFinite(wPositionIdNum)
+  ) {
+    await syncAppliedGroup(null)
+    return
+  }
+  await syncAppliedGroup({
+    factoryId: factoryIdNum,
+    warehouseId: warehouseIdNum,
+    wPositionId: wPositionIdNum,
+    cycleId: cycleIdNum,
+  })
+}
+
+/** Merge getbaselist into SQLite then reload UI (single-flight). */
+function runPositionBaseListResync(reason: string) {
+  if (!online.value || !session.value) return
+  if (!position.value?.trim()) return
+  if (resyncFetchInFlight) return
+  resyncFetchInFlight = true
+  void (async () => {
+    try {
+      await fetchAndMergeBaseListForAppliedFilters()
+      await loadToCheckAssets(true)
+    } catch (err) {
+      console.warn(`[positionHub] ${reason} refetch failed`, err)
+    } finally {
+      resyncFetchInFlight = false
+    }
+  })()
+}
+
+/**
+ * After hub reconnect/resume: refresh position scope from BE.
+ * Skip while offline commands are still pending — sync finished will merge instead.
+ */
+function handlePositionHubResync() {
+  if (!online.value || !session.value) return
+  if (!position.value?.trim()) return
+  void (async () => {
+    await refreshPendingSyncCount()
+    if (pendingSyncCount.value > 0 || syncBusy.value) {
+      console.info('[positionHub] resync skipped — pending offline sync')
+      return
+    }
+    runPositionBaseListResync('resync')
+  })()
+}
+
+type ReceiveAssetScanPayload = {
+  factoryId?: number
+  warehouseId?: number
+  wPositionId?: number
+  cycleId?: number
+  vatNo?: string | null
+  isComplete?: boolean | null
+  isSuccess?: boolean | null
+  isWarning?: boolean | null
+  isError?: boolean | null
+}
+
+function parseReceiveAssetScanPayload(raw: unknown): ReceiveAssetScanPayload | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  return raw as ReceiveAssetScanPayload
+}
+
+function receiveScanMatchesAppliedGroup(payload: ReceiveAssetScanPayload): boolean {
+  const factoryIdNum = session.value?.factoryId
+  const cycleIdNum = session.value?.cycleId
+  const warehouseIdNum = warehouse.value ? Number(warehouse.value) : NaN
+  const wPositionIdNum = position.value ? Number(position.value) : NaN
+  if (
+    factoryIdNum == null ||
+    cycleIdNum == null ||
+    !Number.isFinite(warehouseIdNum) ||
+    !Number.isFinite(wPositionIdNum)
+  ) {
+    return false
+  }
+  return (
+    payload.factoryId === factoryIdNum &&
+    payload.cycleId === cycleIdNum &&
+    payload.warehouseId === warehouseIdNum &&
+    payload.wPositionId === wPositionIdNum
+  )
+}
+
+function rowMatchesReceiveLocation(row: ScanTableRow, payload: ReceiveAssetScanPayload): boolean {
+  const rowWh = rowWarehouseId(row)
+  const rowPos = row.wPositionId ?? row.asset?.wPositionId
+  if (payload.warehouseId != null && rowWh != null && rowWh !== payload.warehouseId) return false
+  if (payload.wPositionId != null && rowPos != null && rowPos !== payload.wPositionId) return false
+  return true
+}
+
+function qtyFromReceiveScan(row: ScanTableRow, payload: ReceiveAssetScanPayload): number {
+  const { count, expect } = parseQty(row.qty ?? '0/1')
+  if (count > 0) return count
+  if (payload.isComplete) return Math.max(1, expect)
+  return Math.max(1, expect)
+}
+
+/** Buffer hub pushes; drain UI-first then SQLite with gaps for weak devices. */
+const pendingReceiveScans: ReceiveAssetScanPayload[] = []
+let receiveScanDrainRunning = false
+const RECEIVE_SCAN_DRAIN_GAP_MS = 80
+
+function enqueueReceiveAssetScan(raw: unknown): void {
+  const payload = parseReceiveAssetScanPayload(Array.isArray(raw) ? raw[0] : raw)
+  if (!payload) return
+  const vatNo = payload.vatNo?.trim()
+  if (!vatNo) return
+  payload.vatNo = vatNo
+  const idx = pendingReceiveScans.findIndex((item) => item.vatNo?.trim() === vatNo)
+  if (idx >= 0) pendingReceiveScans[idx] = payload
+  else pendingReceiveScans.push(payload)
+  scheduleReceiveScanDrain()
+}
+
+function scheduleReceiveScanDrain(): void {
+  if (receiveScanDrainRunning) return
+  receiveScanDrainRunning = true
+  void (async () => {
+    try {
+      while (pendingReceiveScans.length > 0) {
+        const payload = pendingReceiveScans.shift()
+        if (!payload) continue
+        try {
+          await applyReceiveAssetScanBuffered(payload)
+        } catch (err) {
+          console.warn('[positionHub] ReceiveAssetScan apply failed', err)
+        }
+        if (pendingReceiveScans.length > 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, RECEIVE_SCAN_DRAIN_GAP_MS))
+        }
+      }
+    } finally {
+      receiveScanDrainRunning = false
+      if (pendingReceiveScans.length > 0) scheduleReceiveScanDrain()
+    }
+  })()
+}
+
+/** RAM UI update only — never touches SQLite. */
+function applyReceiveScanUi(
+  matches: ScanTableRow[],
+  status: OfflineLocalScanStatus,
+  count: number,
+): void {
+  const scanBy = session.value?.userId?.trim() || null
+  const primary = matches[0]
+  if (!primary) return
+  const expect = parseQty(primary.qty ?? '0/1').expect
+  const qty = formatQty(count, expect)
+  const idSet = new Set(matches.map((row) => row.id).filter((id): id is string => Boolean(id)))
+  const sticker = primary.sticker.trim()
+  let effective: ScanRowStatus = status as ScanRowStatus
+
+  for (const match of matches) {
+    effective = applyLocalScanProgress(match, status, qty, scanBy)
+  }
+  for (const row of toCheckItems.value) {
+    if (row.id && idSet.has(row.id)) {
+      effective = applyLocalScanProgress(row, status, qty, scanBy)
+      continue
+    }
+    if (
+      row.sticker.trim() === sticker &&
+      rowMatchesReceiveLocation(row, {
+        warehouseId: primary.warehouseId ?? primary.asset?.warehouseId,
+        wPositionId: primary.wPositionId ?? primary.asset?.wPositionId,
+      })
+    ) {
+      effective = applyLocalScanProgress(row, status, qty, scanBy)
+      if (row.id) idSet.add(row.id)
+    }
+  }
+
+  if (listFilter.value === 'pending' && effective !== 'pending') {
+    toCheckItems.value = toCheckItems.value.filter((row) => {
+      if (row.id && idSet.has(row.id)) return false
+      return !(
+        row.sticker.trim() === sticker &&
+        rowMatchesReceiveLocation(row, {
+          warehouseId: primary.warehouseId ?? primary.asset?.warehouseId,
+          wPositionId: primary.wPositionId ?? primary.asset?.wPositionId,
+        })
+      )
+    })
+  } else if (listFilter.value === 'scanned' && effective === 'pending') {
+    toCheckItems.value = toCheckItems.value.filter((row) => {
+      if (row.id && idSet.has(row.id)) return false
+      return row.sticker.trim() !== sticker
+    })
+  }
+}
+
+async function applyReceiveAssetScanBuffered(payload: ReceiveAssetScanPayload): Promise<void> {
+  if (!receiveScanMatchesAppliedGroup(payload)) return
+
+  const vatNo = payload.vatNo?.trim()
+  if (!vatNo) return
+
+  const status = statusFromScanFlags(payload)
+  if (!status || status === 'pending') return
+
+  let matches = toCheckItems.value.filter(
+    (row) => row.sticker.trim() === vatNo && rowMatchesReceiveLocation(row, payload),
+  )
+
+  const count = matches.length
+    ? qtyFromReceiveScan(matches[0]!, payload)
+    : Math.max(1, 1)
+
+  // 1) UI first so weak phones show progress even if SQLite is busy.
+  if (matches.length) {
+    applyReceiveScanUi(matches, status, count)
+    void refreshAssetCounts().catch(() => undefined)
+  }
+
+  // 2) Persist SQLite after (serial via withTransaction queue).
+  try {
+    if (!matches.length) {
+      const cycleId = session.value?.cycleId
+      if (cycleId === undefined) return
+      const offlineRows = await lookupOfflineAssetScansByVatNo(cycleId, vatNo)
+      matches = offlineRows
+        .map(mapOfflineItem)
+        .filter((row) => rowMatchesReceiveLocation(row, payload))
+      if (!matches.length) return
+      const persistCount = qtyFromReceiveScan(matches[0]!, payload)
+      applyReceiveScanUi(matches, status, persistCount)
+      const ids = matches.map((row) => row.id).filter((id): id is string => Boolean(id))
+      const scanBy = session.value?.userId?.trim() || null
+      await updateOfflineAssetScanProgress(ids, status, persistCount, { scanBy })
+      invalidateScanProgressCache()
+      await refreshAssetCounts().catch(() => undefined)
+      return
+    }
+
+    const ids = matches.map((row) => row.id).filter((id): id is string => Boolean(id))
+    const scanBy = session.value?.userId?.trim() || null
+    await updateOfflineAssetScanProgress(ids, status, count, { scanBy })
+    invalidateScanProgressCache()
+    if (locationDialogOpen.value && draftWarehouse.value) {
+      void loadLocationFilters(draftWarehouse.value)
+    }
+  } catch (err) {
+    console.warn('[positionHub] ReceiveAssetScan persist failed (UI kept)', err)
+  }
+}
+
+/** SignalR callback: enqueue only — never touch SQLite here. */
+function onPositionHubPush(...args: unknown[]) {
+  try {
+    const data = args.length <= 1 ? args[0] : args
+    console.log('Receive Asset Scan:', data)
+    enqueueReceiveAssetScan(data)
+  } catch (err) {
+    console.warn('[positionHub] ReceiveAssetScan enqueue failed', err)
+  }
+}
 
 const direction = ref<ScanDirection>('in')
 const { remember } = useScan(direction)
@@ -144,17 +447,36 @@ const positionOptions = ref<{ label: string; value: string; complete: boolean }[
 const organizationOptions = ref<{ label: string; value: string; complete: boolean }[]>([])
 const responsibleUnitOptions = ref<{ label: string; value: string }[]>([])
 
+type OrgCatalogItem = { label: string; value: string; name: string; code: string }
+type PositionCatalogItem = { label: string; value: string }
+type ProgressCount = { total: number; scanned: number }
+
 type ScanProgressCache = {
   key: string
   buckets: OfflineAssetProgressBucket[]
   orgKeys: Map<string, Set<string>>
+  positionIds: Set<number>
+  positionCatalog: PositionCatalogItem[]
+  organizationCatalog: OrgCatalogItem[]
+}
+
+type TickIndex = {
+  progressKey: string
+  unit: string
+  positionCounts: Map<number, ProgressCount>
+  positionCountsByOrg: Map<string, Map<number, ProgressCount>>
+  orgChildren: Map<string, Set<number>>
+  orgComplete: Map<string, boolean>
+  orderCodes: Set<string>
 }
 
 let scanProgressCache: ScanProgressCache | null = null
 let scanProgressInflight: Promise<ScanProgressCache | null> | null = null
 let scanProgressEpoch = 0
-let positionLoadId = 0
-let organizationLoadId = 0
+let tickIndex: TickIndex | null = null
+let locationFilterLoadId = 0
+let locationOptionsKey: string | null = null
+let suppressDraftFilterWatch = 0
 let responsibleUnitLoadId = 0
 
 function scanProgressKey(cycleId: number, factoryIdValue: number, warehouseId: number) {
@@ -165,31 +487,8 @@ function invalidateScanProgressCache() {
   scanProgressEpoch += 1
   scanProgressCache = null
   scanProgressInflight = null
-}
-
-function orderMatchesOrg(orderCode: string, orgName: string, orgKeys: Map<string, Set<string>>) {
-  const keys = orgKeys.get(orgName)
-  if (!keys) {
-    return orderCode.localeCompare(orgName, undefined, { sensitivity: 'accent' }) === 0
-  }
-  for (const key of keys) {
-    if (orderCode.localeCompare(key, undefined, { sensitivity: 'accent' }) === 0) return true
-  }
-  return false
-}
-
-function sumBuckets(
-  buckets: OfflineAssetProgressBucket[],
-  match: (bucket: OfflineAssetProgressBucket) => boolean,
-) {
-  let total = 0
-  let scanned = 0
-  for (const bucket of buckets) {
-    if (!match(bucket)) continue
-    total += bucket.total
-    scanned += bucket.scanned
-  }
-  return { total, scanned }
+  tickIndex = null
+  locationOptionsKey = null
 }
 
 async function ensureScanProgress(warehouseId: string | null): Promise<ScanProgressCache | null> {
@@ -206,11 +505,13 @@ async function ensureScanProgress(warehouseId: string | null): Promise<ScanProgr
     if (pending?.key === key) return pending
   }
   const run = (async (): Promise<ScanProgressCache | null> => {
-    const [buckets, orgs] = await Promise.all([
+    const [buckets, orgs, positions] = await Promise.all([
       listOfflineAssetProgressBuckets({ cycleId, factoryId: fid, warehouseId: whId }),
       listOfflineOrganizations(fid),
+      listOfflinePositions(fid, whId),
     ])
     const orgKeys = new Map<string, Set<string>>()
+    const organizationCatalog: OrgCatalogItem[] = []
     for (const org of orgs) {
       const name = org.name?.trim() || ''
       const code = org.code?.trim() || ''
@@ -220,8 +521,19 @@ async function ensureScanProgress(warehouseId: string | null): Promise<ScanProgr
       if (name) keys.add(name)
       if (code) keys.add(code)
       orgKeys.set(mapKey, keys)
+      organizationCatalog.push({ label: mapKey, value: mapKey, name, code })
     }
-    return { key, buckets, orgKeys }
+    const positionIds = new Set<number>()
+    const positionCatalog: PositionCatalogItem[] = []
+    for (const position of positions) {
+      const id = Number(position.id)
+      if (!Number.isFinite(id)) continue
+      positionIds.add(id)
+      const label = position.wposition?.trim() || ''
+      if (!label) continue
+      positionCatalog.push({ label, value: String(id) })
+    }
+    return { key, buckets, orgKeys, positionIds, positionCatalog, organizationCatalog }
   })()
   scanProgressInflight = run
   try {
@@ -272,6 +584,9 @@ type ResultWrongOption = { label: string; value: string; row: ScanTableRow }
 const resultWrongOptions = ref<ResultWrongOption[]>([])
 const resultWrongPickId = ref<string | null>(null)
 const loadingWrongOptions = ref(false)
+/** Normalized vatNo for the open result dialog. Options load on select open. */
+const resultLookupVat = ref('')
+const wrongOptionsLoaded = ref(false)
 /** Same-factory wrong location: select first, no Dup/Wrong color until pick. */
 const resultAwaitingPositionPick = ref(false)
 /** Opened via needsPositionPick flow (Select stays after branching to Dup/Wrong). */
@@ -417,6 +732,7 @@ async function refreshPendingSyncCount() {
 }
 
 async function openScanCommandSync() {
+  if (scanActionBusy.value && !syncBusy.value) return
   if (!canStartSync.value) {
     if (!online.value) {
       toast.add({
@@ -573,13 +889,18 @@ const canApplyLocation = computed(() => {
 const canClearDraftLocation = computed(() => !draftLocationEmpty.value)
 
 function onDraftWarehouseChange() {
+  suppressDraftFilterWatch += 1
   draftPosition.value = null
   draftOrganization.value = null
   draftResponsibleUnit.value = null
+  suppressDraftFilterWatch -= 1
   positionOptions.value = []
+  organizationOptions.value = []
   responsibleUnitOptions.value = []
+  locationOptionsKey = null
   invalidateScanProgressCache()
   void loadResponsibleUnits()
+  if (draftWarehouse.value) void loadLocationFilters(draftWarehouse.value)
 }
 
 function clearDraftPositionIfMissing() {
@@ -594,17 +915,11 @@ function clearDraftPositionIfMissing() {
 let draftFilterReloadTimer: ReturnType<typeof setTimeout> | null = null
 
 function scheduleDraftFilterReload() {
+  if (suppressDraftFilterWatch) return
   if (draftFilterReloadTimer) clearTimeout(draftFilterReloadTimer)
   draftFilterReloadTimer = setTimeout(() => {
     draftFilterReloadTimer = null
-    if (!draftWarehouse.value) {
-      positionOptions.value = []
-      draftPosition.value = null
-      void loadOrganizations({ ticks: false })
-      return
-    }
-    void loadPositions(draftWarehouse.value, { ticks: false })
-    void loadOrganizations({ ticks: false })
+    refilterLocationOptions()
   }, 300)
 }
 
@@ -773,6 +1088,10 @@ onMounted(() => {
   void nextTick(bindTableScroll)
   void refreshUnknownBadgeCount()
   void refreshPendingSyncCount()
+  onPositionHub(POSITION_HUB_PUSH_EVENT, onPositionHubPush)
+  offPositionHubResync = onPositionHubResync(handlePositionHubResync)
+  bindAppResume()
+  void syncPositionHubFromAppliedFilter()
 })
 
 onUnmounted(() => {
@@ -782,6 +1101,17 @@ onUnmounted(() => {
   }
   unbindTableScroll()
   void closeLiveScanOverlay()
+  offPositionHub(POSITION_HUB_PUSH_EVENT, onPositionHubPush)
+  offPositionHubResync?.()
+  offPositionHubResync = null
+  void unbindAppResume()
+  void stopPositionHub()
+})
+
+watch(online, (isOnline) => {
+  // Offline: keep desiredGroup — hub resumeSync will re-join. Do not stop().
+  if (!isOnline) return
+  void syncPositionHubFromAppliedFilter()
 })
 
 watch([toCheckItems, loadingAssets, listFilter], () => {
@@ -793,6 +1123,11 @@ watch(syncPhase, (phase) => {
   void refreshPendingSyncCount()
   void refreshUnknownBadgeCount()
   void refreshAssetCounts()
+  // After offline commands uploaded: merge BE list (safe) then show from SQLite.
+  if (online.value && position.value?.trim()) {
+    runPositionBaseListResync('sync-finished')
+    return
+  }
   if (currentScanFilters()) void loadToCheckAssets(true)
 })
 
@@ -810,44 +1145,49 @@ function syncOrganizationOverlayWidth() {
   organizationOverlayStyle.value = { width, minWidth: width, maxWidth: width }
 }
 
-async function onPositionShow() {
+function onPositionShow() {
   if (!draftWarehouse.value) return
   syncPositionOverlayWidth()
-  await loadPositions(draftWarehouse.value, { ticks: true })
+  const progress = cachedScanProgress(draftWarehouse.value)
+  if (!progress || locationOptionsKey !== currentLocationOptionsKey(progress.key)) {
+    void loadLocationFilters(draftWarehouse.value)
+  }
 }
 
-async function onOrganizationShow() {
+function onOrganizationShow() {
   syncOrganizationOverlayWidth()
-  await loadOrganizations({ ticks: true })
+  if (!draftWarehouse.value) return
+  const progress = cachedScanProgress(draftWarehouse.value)
+  if (!progress || locationOptionsKey !== currentLocationOptionsKey(progress.key)) {
+    void loadLocationFilters(draftWarehouse.value)
+  }
 }
 
-async function openLocationDialog() {
+function assignDraftLocation() {
+  suppressDraftFilterWatch += 1
   draftWarehouse.value = warehouse.value
   draftPosition.value = position.value
   draftOrganization.value = organization.value
   draftResponsibleUnit.value = responsibleUnit.value
+  suppressDraftFilterWatch -= 1
+}
+
+async function openLocationDialog() {
+  assignDraftLocation()
   locationDialogOpen.value = true
   await loadWarehouses()
   if (draftWarehouse.value) {
-    await Promise.all([
-      loadPositions(draftWarehouse.value, { ticks: true }),
-      loadOrganizations({ ticks: true }),
-      loadResponsibleUnits(),
-    ])
+    await Promise.all([loadLocationFilters(draftWarehouse.value), loadResponsibleUnits()])
   }
 }
 
 async function restoreLocationDraftFromApplied() {
-  draftWarehouse.value = warehouse.value
-  draftPosition.value = position.value
-  draftOrganization.value = organization.value
-  draftResponsibleUnit.value = responsibleUnit.value
+  assignDraftLocation()
   if (warehouse.value) {
-    await Promise.all([
-      loadPositions(warehouse.value, { ticks: false }),
-      loadOrganizations({ ticks: false }),
-      loadResponsibleUnits(),
-    ])
+    const progress = cachedScanProgress(warehouse.value)
+    if (progress) applyVisibleLocationOptions(progress)
+    else await loadLocationFilters(warehouse.value)
+    await loadResponsibleUnits()
   } else {
     positionOptions.value = []
   }
@@ -874,11 +1214,72 @@ function clearAllLocationFilters() {
   unknownBadgeCount.value = 0
   listFilter.value = 'all'
   invalidateScanProgressCache()
+  void syncPositionHubFromAppliedFilter()
   void loadToCheckAssets(true)
+}
+
+/** Only position Apply requires online getbaselist → replace SQLite scope. */
+function draftNeedsBaseListFetch(): boolean {
+  return Boolean(draftPosition.value?.trim())
+}
+
+function parseBaseListRows(data: unknown): ViewAssetInfoScanResult[] {
+  if (Array.isArray(data)) return data as ViewAssetInfoScanResult[]
+  if (data && typeof data === 'object' && Array.isArray((data as { items?: unknown }).items)) {
+    return (data as { items: ViewAssetInfoScanResult[] }).items
+  }
+  return []
+}
+
+async function fetchAndMergeBaseListForAppliedFilters(): Promise<void> {
+  const cycleId = session.value?.cycleId
+  const fid = session.value?.factoryId
+  const wPositionId = position.value ? Number(position.value) : NaN
+  if (cycleId === undefined || fid === undefined || !Number.isFinite(wPositionId)) {
+    throw new Error(t('scan.baseListLoadError'))
+  }
+
+  const params: AssetQueryResultRequest = {
+    cycleId,
+    factoryId: fid,
+    wPositionId,
+  }
+  const warehouseId = warehouse.value ? Number(warehouse.value) : NaN
+  if (Number.isFinite(warehouseId)) params.warehouseId = warehouseId
+  const orgName = organization.value?.trim()
+  if (orgName) params.name = orgName
+  const unitName = responsibleUnit.value?.trim()
+  if (unitName) params.responsibleUnit = unitName
+
+  // Full list in one shot — do not send page/pageSize (BE may return 20k+).
+  const res = await getAssetInfoScanBaseList(params)
+  if (res.success === false) {
+    throw new Error(res.message || t('scan.baseListLoadError'))
+  }
+  const rows = parseBaseListRows(res.data)
+
+  // Replace SQLite scope for this position so UI matches BE (not stale dump union).
+  await deleteOfflineAssetScansByLocation({
+    cycleId,
+    factoryId: fid,
+    wPositionId,
+    ...(Number.isFinite(warehouseId) ? { warehouseId } : {}),
+  })
+
+  const MERGE_CHUNK = 1000
+  for (let i = 0; i < rows.length; i += MERGE_CHUNK) {
+    await mergeAssetScanPageFromServer(cycleId, rows.slice(i, i + MERGE_CHUNK), {
+      takeServerLocal: true,
+    })
+  }
+  invalidateScanProgressCache()
 }
 
 async function applyLocation() {
   if (!canApplyLocation.value || applyingLocation.value) return
+
+  // Online: getbaselist replaces SQLite scope. Offline: list from catalog already downloaded.
+  const needsBaseList = !draftLocationEmpty.value && draftNeedsBaseListFetch()
 
   applyingLocation.value = true
   // Show table loading (not filter selects) before closing dialog / SQLite work.
@@ -896,6 +1297,7 @@ async function applyLocation() {
       unknownBadgeCount.value = 0
       listFilter.value = 'all'
       await nextTick()
+      void syncPositionHubFromAppliedFilter()
       await loadToCheckAssets(true)
       return
     }
@@ -912,6 +1314,21 @@ async function applyLocation() {
     listFilter.value = 'all'
     // Close dialog, let the table loading overlay paint, then query.
     await nextTick()
+    void syncPositionHubFromAppliedFilter()
+
+    if (needsBaseList && online.value) {
+      try {
+        await fetchAndMergeBaseListForAppliedFilters()
+      } catch (err) {
+        toast.add({
+          severity: 'warn',
+          summary: readApiFailure(err) || t('scan.baseListLoadError'),
+          life: 3000,
+          closable: false,
+        })
+      }
+    }
+
     await loadToCheckAssets(true)
     void refreshUnknownBadgeCount()
   } finally {
@@ -919,159 +1336,229 @@ async function applyLocation() {
   }
 }
 
-async function loadPositions(
-  warehouseId: string | null = draftWarehouse.value,
-  opts?: { ticks?: boolean },
-) {
-  const loadId = ++positionLoadId
-  const withTicks = opts?.ticks === true
-  if (!warehouseId) return
-  const fid = factoryId.value
-  if (fid === undefined) {
-    positionOptions.value = []
-    return
-  }
-  loadingPositions.value = true
-  try {
-    const unit = draftResponsibleUnit.value?.trim() || ''
-    const cycleId = session.value?.cycleId
-    const orgName = draftOrganization.value?.trim() || ''
-    const [allRows, unitPositionIds] = await Promise.all([
-      listOfflinePositions(fid, Number(warehouseId)),
-      unit && cycleId != null
-        ? listOfflinePositionIdsByScanFilters({
-          cycleId,
-          factoryId: fid,
-          warehouseId: Number(warehouseId),
-          responsibleUnit: unit,
-          ...(orgName ? { name: orgName } : {}),
-        })
-        : Promise.resolve(null),
-    ])
-    if (loadId !== positionLoadId) return
-    // With a responsibleUnit picked, keep only positions holding assets of that unit (and org if picked).
-    const rows = unitPositionIds
-      ? allRows.filter((item) => unitPositionIds.has(Number(item.id)))
-      : allRows
-    positionOptions.value = rows
-      .map((item) => {
-        const wposition = item.wposition?.trim() || ''
-        return {
-          label: wposition,
-          value: String(item.id),
-          complete: false,
-        }
-      })
-      .filter((item) => item.label)
-    clearDraftPositionIfMissing()
-  } catch (err) {
-    if (loadId !== positionLoadId) return
-    positionOptions.value = []
-    toast.add({
-      severity: 'warn',
-      summary: readApiFailure(err) || t('auth.invalid'),
-      life: 2500,
-      closable: false,
-    })
-  } finally {
-    if (loadId === positionLoadId) loadingPositions.value = false
-  }
-  if (!withTicks || loadId !== positionLoadId) return
-  const cached = cachedScanProgress(warehouseId)
-  if (cached) {
-    paintPositionTicks(cached)
-    return
-  }
-  void applyPositionTicks(loadId, warehouseId)
-}
-
 function progressIsComplete(row?: { total: number; scanned: number }) {
   return !!row && row.total > 0 && row.total === row.scanned
 }
 
-function positionCounts(
-  progress: ScanProgressCache,
-  positionId: number,
-  orgName: string,
+function foldKey(value: string) {
+  return value.trim().toLocaleLowerCase()
+}
+
+function bucketPositionId(bucket: OfflineAssetProgressBucket): number | null {
+  const id = Number(bucket.wPositionId)
+  return Number.isFinite(id) ? id : null
+}
+
+function addProgressCount(
+  map: Map<number, ProgressCount>,
+  id: number,
+  bucket: OfflineAssetProgressBucket,
 ) {
-  return sumBuckets(
-    progress.buckets,
-    (bucket) =>
-      bucket.wPositionId === positionId &&
-      (!orgName || orderMatchesOrg(bucket.orderCode, orgName, progress.orgKeys)),
-  )
-}
-
-async function applyPositionTicks(loadId: number, warehouseId: string) {
-  const progress = await ensureScanProgress(warehouseId)
-  if (loadId !== positionLoadId) return
-  paintPositionTicks(progress)
-}
-
-function paintPositionTicks(progress: ScanProgressCache | null) {
-  const orgName = draftOrganization.value?.trim() || ''
-  positionOptions.value = positionOptions.value
-    .filter((item) => {
-      if (!orgName || !progress) return true
-      return positionCounts(progress, Number(item.value), orgName).total > 0
-    })
-    .map((item) => ({
-      ...item,
-      complete: progress
-        ? progressIsComplete(positionCounts(progress, Number(item.value), orgName))
-        : false,
-    }))
-  clearDraftPositionIfMissing()
-}
-
-async function loadOrganizations(opts?: { ticks?: boolean }) {
-  const loadId = ++organizationLoadId
-  const withTicks = opts?.ticks === true
-  const fid = factoryId.value
-  if (fid === undefined) {
-    organizationOptions.value = []
+  const row = map.get(id)
+  if (row) {
+    row.total += bucket.total
+    row.scanned += bucket.scanned
     return
   }
+  map.set(id, { total: bucket.total, scanned: bucket.scanned })
+}
+
+function orgNamesByFold(orgKeys: Map<string, Set<string>>) {
+  const byFold = new Map<string, string[]>()
+  for (const [orgName, keys] of orgKeys) {
+    const folds = new Set<string>([foldKey(orgName)])
+    for (const key of keys) folds.add(foldKey(key))
+    for (const fold of folds) {
+      if (!fold) continue
+      const list = byFold.get(fold)
+      if (list) {
+        if (!list.includes(orgName)) list.push(orgName)
+      } else {
+        byFold.set(fold, [orgName])
+      }
+    }
+  }
+  return byFold
+}
+
+function buildTickIndex(progress: ScanProgressCache, unit: string): TickIndex {
+  const unitFold = unit ? foldKey(unit) : ''
+  const orgsByFold = orgNamesByFold(progress.orgKeys)
+  const positionCounts = new Map<number, ProgressCount>()
+  const positionCountsByOrg = new Map<string, Map<number, ProgressCount>>()
+  const orgChildren = new Map<string, Set<number>>()
+  const orderCodes = new Set<string>()
+
+  for (const bucket of progress.buckets) {
+    if (unitFold && foldKey(bucket.responsibleUnit) !== unitFold) continue
+    const orderCode = bucket.orderCode.trim()
+    if (orderCode) orderCodes.add(orderCode)
+    if (bucket.total <= 0) continue
+    const positionId = bucketPositionId(bucket)
+    if (positionId == null || !progress.positionIds.has(positionId)) continue
+    addProgressCount(positionCounts, positionId, bucket)
+    const orgNames = orgsByFold.get(foldKey(orderCode))
+    if (!orgNames) continue
+    for (const orgName of orgNames) {
+      let byPosition = positionCountsByOrg.get(orgName)
+      if (!byPosition) {
+        byPosition = new Map()
+        positionCountsByOrg.set(orgName, byPosition)
+      }
+      addProgressCount(byPosition, positionId, bucket)
+      let children = orgChildren.get(orgName)
+      if (!children) {
+        children = new Set()
+        orgChildren.set(orgName, children)
+      }
+      children.add(positionId)
+    }
+  }
+
+  const orgComplete = new Map<string, boolean>()
+  for (const [orgName, children] of orgChildren) {
+    const byPosition = positionCountsByOrg.get(orgName)
+    let complete = children.size > 0
+    for (const id of children) {
+      if (!progressIsComplete(byPosition?.get(id))) {
+        complete = false
+        break
+      }
+    }
+    orgComplete.set(orgName, complete)
+  }
+
+  return {
+    progressKey: progress.key,
+    unit,
+    positionCounts,
+    positionCountsByOrg,
+    orgChildren,
+    orgComplete,
+    orderCodes,
+  }
+}
+
+function tickIndexFor(progress: ScanProgressCache) {
+  const unit = draftResponsibleUnit.value?.trim() || ''
+  if (tickIndex && tickIndex.progressKey === progress.key && tickIndex.unit === unit) return tickIndex
+  tickIndex = buildTickIndex(progress, unit)
+  return tickIndex
+}
+
+function currentLocationOptionsKey(progressKey: string) {
+  return [
+    draftWarehouse.value ?? '',
+    draftResponsibleUnit.value?.trim() ?? '',
+    draftOrganization.value?.trim() ?? '',
+    draftPosition.value?.trim() ?? '',
+    progressKey,
+  ].join('|')
+}
+
+function sameLocationOptions(
+  current: { label: string; value: string; complete: boolean }[],
+  next: { label: string; value: string; complete: boolean }[],
+) {
+  if (current.length !== next.length) return false
+  for (let i = 0; i < current.length; i += 1) {
+    const left = current[i]
+    const right = next[i]
+    if (!left || !right) return false
+    if (left.value !== right.value || left.label !== right.label || left.complete !== right.complete) {
+      return false
+    }
+  }
+  return true
+}
+
+function orgListedForUnit(item: OrgCatalogItem, orderCodes: Set<string>) {
+  return (item.name !== '' && orderCodes.has(item.name)) || (item.code !== '' && orderCodes.has(item.code))
+}
+
+function applyVisibleLocationOptions(progress: ScanProgressCache) {
+  const index = tickIndexFor(progress)
+  const orgName = draftOrganization.value?.trim() || ''
+  const unit = draftResponsibleUnit.value?.trim() || ''
+
+  const positions: { label: string; value: string; complete: boolean }[] = []
+  for (const item of progress.positionCatalog) {
+    const id = Number(item.value)
+    const counts = orgName
+      ? index.positionCountsByOrg.get(orgName)?.get(id)
+      : index.positionCounts.get(id)
+    if (orgName && !(counts && counts.total > 0)) continue
+    if (!orgName && unit && !(counts && counts.total > 0)) continue
+    positions.push({
+      label: item.label,
+      value: item.value,
+      complete: progressIsComplete(counts),
+    })
+  }
+  if (!sameLocationOptions(positionOptions.value, positions)) positionOptions.value = positions
+  clearDraftPositionIfMissing()
+
+  const positionId = Number(draftPosition.value)
+  const selectedPosition =
+    draftPosition.value && Number.isFinite(positionId) ? positionId : null
+  const organizations: { label: string; value: string; complete: boolean }[] = []
+  for (const item of progress.organizationCatalog) {
+    if (unit && !orgListedForUnit(item, index.orderCodes)) continue
+    if (selectedPosition != null && !index.orgChildren.get(item.value)?.has(selectedPosition)) continue
+    organizations.push({
+      label: item.label,
+      value: item.value,
+      complete: index.orgComplete.get(item.value) === true,
+    })
+  }
+  if (!sameLocationOptions(organizationOptions.value, organizations)) {
+    organizationOptions.value = organizations
+  }
+  if (
+    draftOrganization.value &&
+    !organizationOptions.value.some((item) => item.value === draftOrganization.value)
+  ) {
+    draftOrganization.value = null
+  }
+  locationOptionsKey = currentLocationOptionsKey(progress.key)
+}
+
+function refilterLocationOptions() {
+  const warehouseId = draftWarehouse.value
+  if (!warehouseId) {
+    positionOptions.value = []
+    organizationOptions.value = []
+    draftPosition.value = null
+    locationOptionsKey = null
+    return
+  }
+  const progress = cachedScanProgress(warehouseId)
+  if (!progress) {
+    void loadLocationFilters(warehouseId)
+    return
+  }
+  applyVisibleLocationOptions(progress)
+}
+
+async function loadLocationFilters(warehouseId: string) {
+  const loadId = ++locationFilterLoadId
+  loadingPositions.value = true
   loadingOrganizations.value = true
   try {
-    const unit = draftResponsibleUnit.value?.trim() || ''
-    const cycleId = session.value?.cycleId
-    const [allRows, unitOrderCodes] = await Promise.all([
-      listOfflineOrganizations(fid),
-      unit && cycleId != null
-        ? listOfflineOrderCodesByResponsibleUnit(
-          fid,
-          cycleId,
-          unit,
-          draftPosition.value ? Number(draftPosition.value) : undefined,
-        )
-        : Promise.resolve(null),
-    ])
-    if (loadId !== organizationLoadId) return
-    // With a responsibleUnit picked, keep only organizations whose name/code is an order code of that unit.
-    const orderCodeSet = unitOrderCodes ? new Set(unitOrderCodes) : null
-    const rows = orderCodeSet
-      ? allRows.filter((item) => {
-        const name = item.name?.trim() || ''
-        const code = item.code?.trim() || ''
-        return (name && orderCodeSet.has(name)) || (code && orderCodeSet.has(code))
-      })
-      : allRows
-    organizationOptions.value = rows
-      .map((item) => {
-        const code = item.code?.trim() || ''
-        const name = item.name?.trim() || ''
-        return {
-          label: name || code,
-          // Prefer name; fall back to code so orgs without a name still filter assets.
-          value: name || code,
-          complete: false,
-        }
-      })
-      .filter((item) => item.value)
+    const progress = await ensureScanProgress(warehouseId)
+    if (loadId !== locationFilterLoadId) return
+    if (!progress) {
+      positionOptions.value = []
+      organizationOptions.value = []
+      locationOptionsKey = null
+      return
+    }
+    applyVisibleLocationOptions(progress)
   } catch (err) {
-    if (loadId !== organizationLoadId) return
+    if (loadId !== locationFilterLoadId) return
+    positionOptions.value = []
     organizationOptions.value = []
+    locationOptionsKey = null
     toast.add({
       severity: 'warn',
       summary: readApiFailure(err) || t('auth.invalid'),
@@ -1079,15 +1566,11 @@ async function loadOrganizations(opts?: { ticks?: boolean }) {
       closable: false,
     })
   } finally {
-    if (loadId === organizationLoadId) loadingOrganizations.value = false
+    if (loadId === locationFilterLoadId) {
+      loadingPositions.value = false
+      loadingOrganizations.value = false
+    }
   }
-  if (!withTicks || loadId !== organizationLoadId) return
-  const cached = cachedScanProgress(draftWarehouse.value)
-  if (cached) {
-    paintOrganizationTicks(cached)
-    return
-  }
-  void applyOrganizationTicks(loadId)
 }
 
 /** Options = distinct responsibleUnit in downloaded scans for selected warehouse; re-read on each open. */
@@ -1125,48 +1608,6 @@ async function loadResponsibleUnits() {
   }
 }
 
-function organizationCounts(
-  progress: ScanProgressCache,
-  orgName: string,
-  positionId: number | null,
-) {
-  return sumBuckets(
-    progress.buckets,
-    (bucket) =>
-      (positionId == null || bucket.wPositionId === positionId) &&
-      orderMatchesOrg(bucket.orderCode, orgName, progress.orgKeys),
-  )
-}
-
-async function applyOrganizationTicks(loadId: number) {
-  const progress = await ensureScanProgress(draftWarehouse.value)
-  if (loadId !== organizationLoadId) return
-  paintOrganizationTicks(progress)
-}
-
-function paintOrganizationTicks(progress: ScanProgressCache | null) {
-  const positionId = Number(draftPosition.value)
-  const selectedPosition =
-    draftPosition.value && Number.isFinite(positionId) ? positionId : null
-  organizationOptions.value = organizationOptions.value
-    .filter((item) => {
-      if (selectedPosition == null || !progress) return true
-      return organizationCounts(progress, item.value, selectedPosition).total > 0
-    })
-    .map((item) => ({
-      ...item,
-      complete: progress
-        ? progressIsComplete(organizationCounts(progress, item.value, selectedPosition))
-        : false,
-    }))
-  if (
-    draftOrganization.value &&
-    !organizationOptions.value.some((item) => item.value === draftOrganization.value)
-  ) {
-    draftOrganization.value = null
-  }
-}
-
 const canScan = computed(
   () =>
     Boolean(warehouse.value) &&
@@ -1176,6 +1617,18 @@ const canScan = computed(
 
 /** Scanning needs a concrete applied position; organization / responsibleUnit alone only filter the list. */
 const canScanItems = computed(() => canScan.value && Boolean(position.value))
+
+/** One scan-row action at a time: QR, photo, save, sync, or an open scan dialog. */
+const scanActionBusy = computed(
+  () =>
+    checking.value ||
+    capturingEvidence.value ||
+    savingCode.value ||
+    syncBusy.value ||
+    liveScanOpen.value ||
+    manualDialogOpen.value ||
+    resultOpen.value,
+)
 
 watch([warehouse, position, organization, responsibleUnit, canScan], () => {
   void refreshUnknownBadgeCount()
@@ -1290,7 +1743,10 @@ async function refreshVatNoBeforeClassify(code: string): Promise<void> {
   const cycleId = session.value?.cycleId
   if (cycleId === undefined || !online.value) return
   // Best-effort: timeout/failure → classify from local SQLite.
-  await refreshOfflineAssetScansByVatNo(cycleId, code, { takeServerLocal: false })
+  await refreshOfflineAssetScansByVatNo(cycleId, code, {
+    takeServerLocal: false,
+    timeoutMs: null,
+  })
 }
 
 async function lookupScanMatches(code: string): Promise<ScanTableRow[]> {
@@ -1341,8 +1797,7 @@ async function persistLocalProgress(
   await updateOfflineAssetScanProgress(ids, status, count, { scanBy })
   invalidateScanProgressCache()
   if (locationDialogOpen.value && draftWarehouse.value) {
-    void loadPositions(draftWarehouse.value, { ticks: false })
-    void loadOrganizations({ ticks: false })
+    void loadLocationFilters(draftWarehouse.value)
   }
 
   const primary = matches[0]
@@ -1608,13 +2063,8 @@ async function wrongOptionLabel(row: ScanTableRow) {
     fromAsset ||
     (factoryId != null ? ((await getOfflineFactoryTenantId(factoryId))?.trim() ?? '') : '')
   const unit = (row.asset?.responsibleUnit ?? '').trim()
-  const orderCode = (row.orderCode || row.asset?.orderCode || '').trim()
-  const wPosition =
-    row.originalWposition?.trim() ||
-    row.asset?.wPosition?.trim() ||
-    (row.wPositionId != null ? String(row.wPositionId) : '')
-  // return [tenantId, unit, orderCode, wPosition].filter(Boolean).join(' -> ')
-  return [tenantId, unit].filter(Boolean).join(' ')
+  const tenantLabel = tenantId ? tenantId.charAt(0).toUpperCase() + tenantId.slice(1) : ''
+  return [tenantLabel, unit].filter(Boolean).join(' ')
 }
 
 const currentWarehouseLabel = computed(() => optionLabel(warehouseOptions.value, warehouse.value))
@@ -1678,6 +2128,15 @@ async function loadWrongPositionOptions(vatNo: string, opts?: { sameFactoryOnly?
   }
 }
 
+/** First open of this dialog's select. Later opens reuse the loaded rows. */
+async function onWrongPositionBeforeShow() {
+  if (wrongOptionsLoaded.value || loadingWrongOptions.value) return
+  const vatNo = resultLookupVat.value
+  if (!vatNo) return
+  wrongOptionsLoaded.value = true
+  await loadWrongPositionOptions(vatNo)
+}
+
 async function onWrongPositionPick(id: string | null) {
   resultWrongPickId.value = id
   if (!id) {
@@ -1734,8 +2193,11 @@ async function onWrongPositionPick(id: string | null) {
 async function openResult(
   status: ResultStatus,
   row: ScanTableRow,
-  opts?: { needsPositionPick?: boolean; needsMultiLocationPick?: boolean },
+  opts?: { needsPositionPick?: boolean; needsMultiLocationPick?: boolean; vatNo?: string },
 ) {
+  const lookupVat = normalizeVatNo(opts?.vatNo || row.sticker)
+  resultLookupVat.value = lookupVat
+  wrongOptionsLoaded.value = false
   resultSticker.value = row.sticker
   resultWrongPickId.value = null
   resultWrongOptions.value = []
@@ -1757,11 +2219,9 @@ async function openResult(
     clearResultOriginFields()
     resultOpen.value = true
     void speakImportantText(
-      t('scan.speakPickCorrectLocation'),
+      t('scan.speakPickWrongPosition'),
       ttsLangFromLocale(String(locale.value)),
     )
-    // Full cycle vatNo locations (all factories) for gray multi-pick.
-    await loadWrongPositionOptions(row.sticker)
     return
   }
 
@@ -1780,7 +2240,6 @@ async function openResult(
       t('scan.speakPickWrongPosition'),
       ttsLangFromLocale(String(locale.value)),
     )
-    await loadWrongPositionOptions(row.sticker)
     return
   }
 
@@ -1797,7 +2256,6 @@ async function openResult(
       t('scan.speakPickWrongPosition'),
       ttsLangFromLocale(String(locale.value)),
     )
-    await loadWrongPositionOptions(row.sticker)
     return
   }
 
@@ -1887,6 +2345,7 @@ async function buildScanCommandPayload(
     scanBy,
     scanWPositionId: position.value ? Number(position.value) : null,
     scanWPosition: positionLabel.value,
+    scanOrg: organization.value?.trim() || null,
     method: method ?? null,
   }
 }
@@ -1934,6 +2393,7 @@ async function queueAndMaybeSubmit(
         createdBy: payload.scanBy,
         scanWPositionId: payload.scanWPositionId,
         scanWPosition: payload.scanWPosition,
+        scanOrg: payload.scanOrg,
         method: payload.method,
         image: imageBlob,
       })
@@ -1997,7 +2457,7 @@ async function saveCode(
   kind: 'manual' | 'barcode',
   format: string,
 ): Promise<string | null> {
-  const code = value.trim()
+  const code = normalizeVatNo(value)
   if (!code || savingCode.value) return null
   savingCode.value = true
   manual.value = ''
@@ -2025,7 +2485,7 @@ async function saveCode(
       await persistScan(code, kind, format)
       const commandId = await queueAndMaybeSubmit(row, 'NotFound', 1, code, method)
       await refreshUnknownBadgeCount()
-      await openResult('notFound', row)
+      await openResult('notFound', row, { vatNo: code })
       return commandId
     }
 
@@ -2075,7 +2535,7 @@ async function saveCode(
         displayCount,
       )
       await persistScan(code, kind, format)
-      await openResult(status, row)
+      await openResult(status, row, { vatNo: code })
       return await queueAndMaybeSubmit(row, scanResult, submitScanCount, code, method)
     }
 
@@ -2084,6 +2544,7 @@ async function saveCode(
     await openResult(status, row, {
       needsPositionPick: Boolean(needsPositionPick),
       needsMultiLocationPick: Boolean(needsMultiLocationPick),
+      vatNo: code,
     })
     return null
   } finally {
@@ -2235,16 +2696,7 @@ function confirmResultDialog() {
 }
 
 useBarcodeWedge(async (value) => {
-  if (
-    !canScanItems.value ||
-    checking.value ||
-    savingCode.value ||
-    liveScanOpen.value ||
-    resultOpen.value ||
-    manualDialogOpen.value
-  ) {
-    return
-  }
+  if (!canScanItems.value || scanActionBusy.value) return
   await saveCode(value, 'barcode', 'WEDGE')
 })
 
@@ -2254,7 +2706,7 @@ async function saveManual(): Promise<string | null> {
 }
 
 async function openManualDialog() {
-  if (!canScanItems.value) return
+  if (!canScanItems.value || scanActionBusy.value) return
   manualCloseAfterSubmit = false
   // Plain manual entry: never carry a draft photo.
   await discardPendingEvidence()
@@ -2276,7 +2728,7 @@ function closeManualDialog() {
 
 /** Toolbar camera: shoot first, then open dialog to type vatNo and bind photo. */
 async function startEvidenceCaptureFlow() {
-  if (!canScanItems.value || capturingEvidence.value || savingCode.value) return
+  if (!canScanItems.value || scanActionBusy.value) return
   const cycleId = session.value?.cycleId
   if (cycleId === undefined) {
     toastNeedSession()
@@ -2319,29 +2771,43 @@ async function submitManualDialog() {
   manual.value = ''
 }
 
-async function checkQR() {
-  if (
-    checking.value ||
-    savingCode.value ||
-    !canScanItems.value ||
-    liveScanOpen.value ||
-    resultOpen.value
-  ) {
-    return
+function isQrScan(result: ScanResult): boolean {
+  return result.kind === 'qr' || result.format.toLowerCase().includes('qr')
+}
+
+/** QR beats other formats. Among those, keep the code already stored for this cycle. */
+async function pickScanResult(results: ScanResult[]): Promise<ScanResult> {
+  const qr = results.filter(isQrScan)
+  const pool = qr.length ? qr : results
+  const cycleId = session.value?.cycleId
+  if (cycleId !== undefined && pool.length > 1) {
+    const seen = new Set<string>()
+    for (const item of pool) {
+      const code = normalizeVatNo(item.value)
+      if (!code || seen.has(code)) continue
+      seen.add(code)
+      const rows = await lookupOfflineAssetScansByVatNo(cycleId, code)
+      if (rows.length) return item
+    }
   }
+  return pool[0]!
+}
+
+async function checkQR() {
+  if (!canScanItems.value || scanActionBusy.value) return
   checking.value = true
   try {
-    let result: ScanResult
+    let results: ScanResult[]
     try {
       if (preferLiveScan()) {
-        result = await scanWithLiveFallback()
+        results = [await scanWithLiveFallback()]
       } else {
         try {
-          result = await scanOnce()
+          results = await scanAll()
         } catch (err) {
           if (isScanCanceled(err)) return
           forcePreferLiveScan()
-          result = await scanWithLiveFallback()
+          results = [await scanWithLiveFallback()]
         }
       }
     } catch (err) {
@@ -2356,6 +2822,7 @@ async function checkQR() {
       })
       return
     }
+    const result = await pickScanResult(results)
     try {
       await saveCode(result.value, 'barcode', result.format || 'MLKIT')
     } catch (err) {
@@ -2376,7 +2843,7 @@ async function checkQR() {
 <template>
   <div class="page-fill gap-2 overflow-hidden">
     <div class="page-fill-panel rounded-2xl border border-line bg-white p-2 shadow-panel">
-      <div class="scan-location-bar flex min-w-0 items-center gap-3">
+      <div class="scan-location-bar flex shrink-0 min-w-0 items-center gap-3">
         <div class="min-w-0 flex-1">
           <p class="scan-location-bar__label m-0">{{ t('scan.locationTitle') }}</p>
           <p class="scan-location-bar__legend m-0">
@@ -2392,15 +2859,16 @@ async function checkQR() {
             {{ locationSummary }}
           </p>
         </div>
-        <Button class="shrink-0" size="large" icon="pi pi-filter" @click="openLocationDialog" />
+        <Button class="shrink-0" size="large" icon="pi pi-filter" @click="openLocationDialog"
+          :disabled="scanActionBusy" />
       </div>
 
       <Dialog v-model:visible="locationDialogOpen" modal class="scan-page-dialog scan-page-dialog--sm"
         :header="t('scan.changeLocationDialogTitle')" @hide="closeLocationDialog">
         <div class="mb-3 mt-2">
           <FloatLabel class="min-w-0">
-            <Select input-id="warehouse" v-model="draftWarehouse" show-clear :options="warehouseOptions"
-              option-label="label" option-value="value" class="w-full" :loading="loadingWarehouses"
+            <Select input-id="warehouse" v-model="draftWarehouse" show-clear append-to="body"
+              :options="warehouseOptions" option-label="label" option-value="value" class="w-full"
               @before-show="loadWarehouses" @update:model-value="onDraftWarehouseChange" />
             <label for="warehouse">{{ t('scan.warehouse') }}</label>
           </FloatLabel>
@@ -2408,16 +2876,16 @@ async function checkQR() {
 
         <div class="mb-3 min-w-0">
           <FloatLabel class="min-w-0 w-full">
-            <Select input-id="responsibleUnit" v-model="draftResponsibleUnit" :options="responsibleUnitOptions"
-              option-label="label" option-value="value" class="w-full" filter show-clear :disabled="!draftWarehouse"
-              :loading="loadingResponsibleUnits" @before-show="loadResponsibleUnits" />
+            <Select input-id="responsibleUnit" v-model="draftResponsibleUnit" append-to="body"
+              :options="responsibleUnitOptions" option-label="label" option-value="value" class="w-full" filter
+              show-clear :disabled="!draftWarehouse" @before-show="loadResponsibleUnits" />
             <label for="responsibleUnit">{{ t('scan.responsibleUnit') }}</label>
           </FloatLabel>
         </div>
 
         <div class="mb-3 min-w-0">
           <FloatLabel class="min-w-0 w-full">
-            <Select input-id="organization" v-model="draftOrganization" :options="organizationOptions"
+            <Select input-id="organization" v-model="draftOrganization" append-to="body" :options="organizationOptions"
               option-label="label" option-value="value" class="organization-select w-full" filter show-clear
               :disabled="!draftWarehouse" :loading="loadingOrganizations" :pt="{
                 overlay: { class: 'organization-select-overlay', style: organizationOverlayStyle },
@@ -2442,9 +2910,9 @@ async function checkQR() {
 
         <div class="mb-3 min-w-0">
           <FloatLabel class="min-w-0 w-full">
-            <Select input-id="position" v-model="draftPosition" :options="positionOptions" option-label="label"
-              option-value="value" class="position-select w-full" filter show-clear :disabled="!draftWarehouse"
-              :loading="loadingPositions" :pt="{
+            <Select input-id="position" v-model="draftPosition" append-to="body" :options="positionOptions"
+              option-label="label" option-value="value" class="position-select w-full" filter show-clear
+              :disabled="!draftWarehouse" :loading="loadingPositions" :pt="{
                 overlay: { class: 'position-select-overlay', style: positionOverlayStyle },
                 listContainer: { class: 'w-full' },
                 list: { class: 'w-full' },
@@ -2465,7 +2933,7 @@ async function checkQR() {
           </FloatLabel>
         </div>
 
-        <div class="mt-4 flex justify-end gap-2">
+        <div class="mt-4 flex shrink-0 flex-wrap justify-end gap-2">
           <Button :label="t('common.cancel')" size="large" severity="secondary" :disabled="applyingLocation"
             @click="closeLocationDialog" />
           <Button :label="t('scan.clearAllFilters')" size="large" severity="secondary" icon="pi pi-filter-slash"
@@ -2478,8 +2946,8 @@ async function checkQR() {
       </Dialog>
 
       <div class="scan-list flex min-h-0 flex-1 flex-col">
-        <div class="scan-list__toolbar mb-2 flex flex-wrap items-center gap-2">
-          <div class="scan-filter-chips flex min-w-0 flex-1 gap-2">
+        <div class="scan-list__toolbar mb-2 flex shrink-0 flex-nowrap items-stretch gap-2">
+          <div class="scan-filter-chips flex min-w-0 flex-1 items-stretch gap-2">
             <button v-for="opt in listFilterOptions" :key="opt.value" type="button" class="scan-filter-chip"
               :class="{ 'scan-filter-chip--active': listFilter === opt.value }" :disabled="filterDisabled"
               @click="selectListFilter(opt.value)">
@@ -2497,8 +2965,8 @@ async function checkQR() {
           </span>
         </div>
         <div ref="tableWrapRef" class="table-wrap-fill">
-          <DataTable :value="toCheckItems" :loading="loadingAssets" striped-rows row-hover scrollable
-            scroll-height="flex" :row-class="toCheckRowClass">
+          <DataTable :value="toCheckItems" :loading="loadingAssets" row-hover scrollable scroll-height="flex"
+            :row-class="toCheckRowClass">
             <template #empty>
               <div
                 class="table-empty flex flex-col items-center justify-center gap-2 px-4 py-10 text-center text-muted">
@@ -2541,21 +3009,22 @@ async function checkQR() {
       </div>
     </div>
 
-    <div class="flex gap-2">
+    <div class="scan-actions flex shrink-0 gap-2">
       <span class="unknown-scan-btn shrink-0">
-        <Button icon="pi pi-cloud-upload" size="large" :loading="syncBusy" :disabled="!canStartSync"
-          :aria-label="t('scan.syncTitle')" @click="openScanCommandSync" />
+        <Button icon="pi pi-cloud-upload" size="large" :loading="syncBusy"
+          :disabled="!canStartSync || (scanActionBusy && !syncBusy)" :aria-label="t('scan.syncTitle')"
+          @click="openScanCommandSync" />
         <span v-if="pendingSyncCount > 0" class="scan-btn-badge scan-btn-badge--sync"
           :class="{ 'scan-btn-badge--wide': pendingSyncCount >= 100 }" aria-hidden="true">
           {{ pendingSyncBadgeLabel }}
         </span>
       </span>
       <Button icon="pi pi-camera" size="large" :aria-label="t('scan.captureEvidence')" :loading="capturingEvidence"
-        :disabled="!canScanItems || capturingEvidence || savingCode" @click="startEvidenceCaptureFlow" />
-      <Button icon="pi pi-file-edit" size="large" :disabled="!canScanItems" :aria-label="t('scan.manualTitle')"
-        @click="openManualDialog" />
+        :disabled="!canScanItems || scanActionBusy" @click="startEvidenceCaptureFlow" />
+      <Button icon="pi pi-file-edit" size="large" :disabled="!canScanItems || scanActionBusy"
+        :aria-label="t('scan.manualTitle')" @click="openManualDialog" />
       <Button class="w-full" :label="t('scan.checkQRCode')" icon="pi pi-qrcode" size="large" :loading="checking"
-        :disabled="checking || !canScanItems" @click="checkQR" />
+        :disabled="!canScanItems || scanActionBusy" @click="checkQR" />
     </div>
 
     <Dialog v-model:visible="manualDialogOpen" modal class="scan-page-dialog scan-page-dialog--xs"
@@ -2573,7 +3042,7 @@ async function checkQR() {
             @update:model-value="manual = String($event ?? '').toUpperCase()" @keydown.enter="submitManualDialog" />
           <label for="manual-input">{{ pendingEvidence ? t('scan.pendingEvidencePlaceholder') :
             t('scan.manualPlaceholder')
-            }}</label>
+          }}</label>
         </FloatLabel>
       </div>
       <div class="mt-4 flex justify-end gap-2">
@@ -2609,7 +3078,8 @@ async function checkQR() {
               option: { class: 'scan-result-wrong-select-option w-full' },
               optionLabel: { class: 'scan-result-wrong-select-option-label' },
               label: { class: 'scan-result-wrong-select-label' },
-            }" :loading="loadingWrongOptions" @update:model-value="onWrongPositionPick" />
+            }" :loading="loadingWrongOptions" @before-show="onWrongPositionBeforeShow"
+            @update:model-value="onWrongPositionPick" />
           <label for="result-wrong-position">{{ t('scan.pickWrongPositionPlaceholder') }}</label>
         </FloatLabel>
       </div>

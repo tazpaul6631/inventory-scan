@@ -35,12 +35,27 @@ function forcedShell(): 'web' | 'mobile' | null {
   return null
 }
 
+/** Phone/tablet touch UI — keep mobile shell in landscape even when width ≥ 768. */
+function isTouchPrimaryDevice(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    if (window.matchMedia('(hover: hover) and (pointer: fine)').matches) return false
+    if (window.matchMedia('(hover: none) and (pointer: coarse)').matches) return true
+    if (window.matchMedia('(pointer: coarse)').matches) return true
+  } catch {
+    // matchMedia unavailable
+  }
+  return navigator.maxTouchPoints > 0
+}
+
 export function detectDeviceShell(): DeviceShell {
   const forced = forcedShell()
   if (forced === 'mobile') return 'mobile'
   if (forced === 'web') return 'web'
 
   const width = typeof window === 'undefined' ? 1280 : window.innerWidth
+  // Touch phones: stay on mobile Scan shell when rotated (often width > 768).
+  if (isTouchPrimaryDevice() && width < 1024) return 'mobile'
   if (width < 768) return 'mobile'
   if (width < 1024) return 'tablet'
   return 'web'

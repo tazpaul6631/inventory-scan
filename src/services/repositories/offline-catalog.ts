@@ -12,6 +12,7 @@ import type {
   ViewOrganization,
   ViewWarehouse,
 } from '@/types/api'
+import { normalizeVatNo } from '@/utils/format'
 import { createId, now } from '@/utils/id'
 import { formatVietnamDateTime } from '@/utils/localDateTime'
 
@@ -331,7 +332,16 @@ export async function listOfflinePositions(
   }))
 }
 
-
+/** Position ids saved with realityCount > 0. Offline asset download calls getbaselist once per id. */
+export async function listOfflinePositionIdsWithReality(): Promise<number[]> {
+  const rows = await query<{ id: number }>(
+    `SELECT id
+     FROM offline_positions
+     WHERE reality_count > 0
+     ORDER BY warehouse_id, sno, id`,
+  )
+  return rows.map((row) => Number(row.id)).filter((id) => Number.isFinite(id))
+}
 
 /** Distinct responsibleUnit values from downloaded asset scans (factory + cycle + optional warehouse). */
 export async function listOfflineResponsibleUnits(
@@ -431,11 +441,18 @@ const SQL_ASSET_PENDING = `(NOT ${SQL_ASSET_SCANNED})`
 export type OfflineAssetProgressBucket = {
   orderCode: string
   wPositionId: number | null
+  responsibleUnit: string
   total: number
   scanned: number
 }
 
-/** One pass per warehouse: totals grouped by order code and position. */
+function coercePositionId(value: unknown): number | null {
+  if (value == null || value === '') return null
+  const id = Number(value)
+  return Number.isFinite(id) ? id : null
+}
+
+/** One pass per warehouse: totals grouped by order code, position, and responsible unit. */
 export async function listOfflineAssetProgressBuckets(params: {
   cycleId: number
   factoryId: number
@@ -443,21 +460,24 @@ export async function listOfflineAssetProgressBuckets(params: {
 }): Promise<OfflineAssetProgressBucket[]> {
   const rows = await query<{
     order_code: string | null
-    w_position_id: number | null
+    w_position_id: number | string | null
+    responsible_unit: string | null
     total: number
     scanned: number
   }>(
     `SELECT order_code, w_position_id,
+            TRIM(COALESCE(responsible_unit, '')) AS responsible_unit,
             COUNT(*) as total,
             SUM(CASE WHEN ${SQL_ASSET_SCANNED} THEN 1 ELSE 0 END) as scanned
      FROM offline_asset_scans
      WHERE cycle_id = ? AND factory_id = ? AND warehouse_id = ?
-     GROUP BY order_code, w_position_id`,
+     GROUP BY order_code, w_position_id, TRIM(COALESCE(responsible_unit, ''))`,
     [params.cycleId, params.factoryId, params.warehouseId],
   )
   return rows.map((row) => ({
     orderCode: row.order_code?.trim() || '',
-    wPositionId: row.w_position_id != null && Number.isFinite(row.w_position_id) ? row.w_position_id : null,
+    wPositionId: coercePositionId(row.w_position_id),
+    responsibleUnit: row.responsible_unit?.trim() || '',
     total: Number(row.total ?? 0),
     scanned: Number(row.scanned ?? 0),
   }))
@@ -749,14 +769,14 @@ export async function lookupOfflineAssetScansByVatNo(
   cycleId: number,
   vatNo: string,
 ): Promise<OfflineAssetScanItem[]> {
-  const code = vatNo.trim()
+  const code = normalizeVatNo(vatNo)
   if (!code) return []
   const rows = await query<OfflineAssetScanRow>(
     `SELECT id, factory_id, warehouse_id, w_position_id, w_position, vat_no, order_code,
             material_name, count, cycle_id, scan_result, scan_at, scan_by,
             is_complete, is_success, is_warning, is_error, local_scan_status, local_scan_qty, responsible_unit
      FROM offline_asset_scans
-     WHERE cycle_id = ? AND vat_no = ?
+     WHERE cycle_id = ? AND TRIM(vat_no) = ? COLLATE NOCASE
      ORDER BY vat_no COLLATE NOCASE`,
     [cycleId, code],
   )
@@ -769,14 +789,14 @@ export async function lookupOfflineAssetScansByVatNoFactory(
   vatNo: string,
   factoryId: number,
 ): Promise<OfflineAssetScanItem[]> {
-  const code = vatNo.trim()
+  const code = normalizeVatNo(vatNo)
   if (!code || !Number.isFinite(factoryId)) return []
   const rows = await query<OfflineAssetScanRow>(
     `SELECT id, factory_id, warehouse_id, w_position_id, w_position, vat_no, order_code,
             material_name, count, cycle_id, scan_result, scan_at, scan_by,
             is_complete, is_success, is_warning, is_error, local_scan_status, local_scan_qty, responsible_unit
      FROM offline_asset_scans
-     WHERE cycle_id = ? AND vat_no = ? AND factory_id = ?
+     WHERE cycle_id = ? AND TRIM(vat_no) = ? COLLATE NOCASE AND factory_id = ?
      ORDER BY warehouse_id, w_position COLLATE NOCASE, order_code COLLATE NOCASE`,
     [cycleId, code, factoryId],
   )
@@ -975,6 +995,7 @@ interface PendingScanFailLog {
   createdBy: string
   scanWPositionId?: number | null
   scanWPosition?: string | null
+  scanOrg?: string | null
   method?: string | null
   syncError: string | null
 }
@@ -1039,6 +1060,7 @@ export async function listPendingScanFailLogs(
       createdBy,
       scanWPositionId: payload?.scanWPositionId ?? null,
       scanWPosition: payload?.scanWPosition ?? null,
+      scanOrg: payload?.scanOrg ?? null,
       method: payload?.method ?? null,
       syncError: row.sync_error,
     })
@@ -1226,6 +1248,22 @@ export async function clearAllAssetScans(): Promise<void> {
   await run('DELETE FROM offline_asset_scans')
 }
 
+/** Remove offline rows for one applied position so getbaselist can replace the scope. */
+export async function deleteOfflineAssetScansByLocation(params: {
+  cycleId: number
+  factoryId: number
+  wPositionId: number
+  warehouseId?: number
+}): Promise<void> {
+  const where = ['cycle_id = ?', 'factory_id = ?', 'w_position_id = ?']
+  const binds: Array<string | number> = [params.cycleId, params.factoryId, params.wPositionId]
+  if (params.warehouseId != null) {
+    where.push('warehouse_id = ?')
+    binds.push(params.warehouseId)
+  }
+  await run(`DELETE FROM offline_asset_scans WHERE ${where.join(' AND ')}`, binds)
+}
+
 /** Row count after offline remap (used to detect under-download vs BE totalCount). */
 export async function countOfflineAssetScansStored(cycleId: number): Promise<number> {
   const rows = await query<{ c: number }>(
@@ -1315,6 +1353,73 @@ function readResponsibleUnitFromApiRow(row: ViewAssetInfoScanResult): string | n
   return trimmed || null
 }
 
+/**
+ * Stable SQLite PK per location so the same server id at multiple
+ * factory/warehouse/wPosition rows is not collapsed by INSERT OR REPLACE.
+ */
+export function buildOfflineAssetScanId(row: ViewAssetInfoScanResult, cycleId: number): string {
+  const serverId = row.id?.trim() || ''
+  const vatNo = row.vatNo?.trim() || ''
+  const wPosition = row.wPosition?.trim() || ''
+  const orderCode = row.orderCode?.trim() || ''
+  const unit = readResponsibleUnitFromApiRow(row) || ''
+  const hasLocation =
+    row.factoryId != null ||
+    row.warehouseId != null ||
+    row.wPositionId != null ||
+    Boolean(vatNo) ||
+    Boolean(wPosition) ||
+    Boolean(orderCode)
+  if (!serverId && !hasLocation) return createId()
+  return [
+    cycleId,
+    serverId || '_',
+    row.factoryId ?? '',
+    row.warehouseId ?? '',
+    row.wPositionId ?? '',
+    wPosition,
+    vatNo,
+    orderCode,
+    unit,
+  ].join('|')
+}
+
+/** Short fields for duplicate logging during offline Other download. */
+export type OfflineAssetScanFingerprint = {
+  serverId: string
+  factoryId?: number
+  warehouseId?: number
+  wPositionId?: number
+  wPosition: string
+  vatNo: string
+  orderCode: string
+  unit: string
+  offlineKey: string
+}
+
+export function fingerprintOfflineAssetScan(
+  row: ViewAssetInfoScanResult,
+  cycleId: number,
+): OfflineAssetScanFingerprint {
+  return {
+    serverId: row.id?.trim() || '',
+    factoryId: row.factoryId,
+    warehouseId: row.warehouseId,
+    wPositionId: row.wPositionId,
+    wPosition: row.wPosition?.trim() || '',
+    vatNo: row.vatNo?.trim() || '',
+    orderCode: row.orderCode?.trim() || '',
+    unit: readResponsibleUnitFromApiRow(row) || '',
+    offlineKey: buildOfflineAssetScanId(row, cycleId),
+  }
+}
+
+export type AppendAssetScanPageResult = {
+  received: number
+  unique: number
+  pageDupOfflineKeys: number
+}
+
 /** Upsert — caller should clearAllAssetScans first; OR REPLACE covers page overlap / retry. */
 const APPEND_ASSET_SCAN_SQL = `INSERT OR REPLACE INTO offline_asset_scans (
           id, factory_id, warehouse_id, w_position_id, w_position, vat_no, order_code,
@@ -1340,7 +1445,7 @@ function assetScanInsertValues(
     row.orderCode?.trim() || null,
     row.materialName?.trim() || null,
     row.count ?? null,
-    row.cycleId ?? cycleId,
+    cycleId,
     row.scanResult?.trim() || null,
     row.scanAt?.trim() || null,
     row.scanBy?.trim() || null,
@@ -1358,13 +1463,14 @@ function assetScanInsertValues(
 export async function appendAssetScanPage(
   cycleId: number,
   rows: ViewAssetInfoScanResult[],
-): Promise<void> {
-  if (!rows.length) return
+): Promise<AppendAssetScanPageResult> {
+  if (!rows.length) return { received: 0, unique: 0, pageDupOfflineKeys: 0 }
   const normalized = rows.map((row) => ({
     ...row,
-    id: row.id?.trim() || createId(),
+    id: buildOfflineAssetScanId(row, cycleId),
   }))
   const unique = dedupeById(normalized, (row) => row.id)
+  const pageDupOfflineKeys = normalized.length - unique.length
   const set = unique.map((row) => {
     const id = row.id!.trim()
     const seededStatus = statusFromScanFlags(row) ?? 'pending'
@@ -1380,6 +1486,11 @@ export async function appendAssetScanPage(
   })
   // One native bridge round-trip per page (vs N run() calls).
   await executeSet(set)
+  return {
+    received: rows.length,
+    unique: unique.length,
+    pageDupOfflineKeys,
+  }
 }
 
 /**
@@ -1400,7 +1511,7 @@ export async function mergeAssetScanPageFromServer(
   const takeServerLocal = options?.takeServerLocal === true
   const normalized = rows.map((row) => ({
     ...row,
-    id: row.id?.trim() || createId(),
+    id: buildOfflineAssetScanId(row, cycleId),
   }))
   const unique = dedupeById(normalized, (row) => row.id)
   const ids = unique.map((row) => row.id!.trim())

@@ -230,8 +230,14 @@ export async function query<T = Record<string, unknown>>(
 export async function run(sql: string, params: BindValue[] = []): Promise<void> {
   if (isNative()) {
     if (!nativeDb) throw new Error(trError('sqliteNative'))
-    // Inside an explicit transaction, disable per-statement auto-commit.
-    await nativeDb.run(sql, params, txDepth > 0 ? false : true)
+    // Never use plugin auto-transaction: it races with withTransaction beginTransaction.
+    if (txDepth > 0) {
+      await nativeDb.run(sql, params, false)
+      return
+    }
+    await withTransaction(async () => {
+      await nativeDb!.run(sql, params, false)
+    })
     return
   }
   if (!webDb) throw new Error(trError('sqliteWeb'))
@@ -242,7 +248,13 @@ export async function run(sql: string, params: BindValue[] = []): Promise<void> 
 async function execute(sql: string): Promise<void> {
   if (isNative()) {
     if (!nativeDb) throw new Error(trError('sqliteNative'))
-    await nativeDb.execute(sql, txDepth > 0 ? false : true)
+    if (txDepth > 0) {
+      await nativeDb.execute(sql, false)
+      return
+    }
+    await withTransaction(async () => {
+      await nativeDb!.execute(sql, false)
+    })
     return
   }
   if (!webDb) throw new Error(trError('sqliteWeb'))
@@ -255,7 +267,13 @@ export async function executeSet(set: SqlSetItem[]): Promise<void> {
   if (!set.length) return
   if (isNative()) {
     if (!nativeDb) throw new Error(trError('sqliteNative'))
-    await nativeDb.executeSet(set, txDepth > 0 ? false : true)
+    if (txDepth > 0) {
+      await nativeDb.executeSet(set, false)
+      return
+    }
+    await withTransaction(async () => {
+      await nativeDb!.executeSet(set, false)
+    })
     return
   }
   if (!webDb) throw new Error(trError('sqliteWeb'))
@@ -274,12 +292,37 @@ export async function executeSet(set: SqlSetItem[]): Promise<void> {
   })
 }
 
-export async function withTransaction(work: () => Promise<void>): Promise<void> {
+/**
+ * Serialize concurrent outer transactions (Capacitor SQLite cannot beginTransaction twice).
+ * Nested withTransaction on the same call stack still reuses txDepth without waiting.
+ */
+let txQueue: Promise<void> = Promise.resolve()
+
+async function runTransaction(work: () => Promise<void>): Promise<void> {
   const outer = txDepth === 0
 
   if (isNative()) {
     if (!nativeDb) throw new Error(trError('sqliteNative'))
-    if (outer) await nativeDb.beginTransaction()
+    if (outer) {
+      // Clear orphan native txn (txDepth desync) before begin.
+      try {
+        const active = await nativeDb.isTransactionActive()
+        if (active?.result) {
+          try {
+            await nativeDb.commitTransaction()
+          } catch {
+            try {
+              await nativeDb.rollbackTransaction()
+            } catch {
+              // ignore
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+      await nativeDb.beginTransaction()
+    }
     txDepth += 1
     try {
       await work()
@@ -333,6 +376,24 @@ export async function withTransaction(work: () => Promise<void>): Promise<void> 
   } finally {
     txDepth = Math.max(0, txDepth - 1)
   }
+}
+
+export async function withTransaction(work: () => Promise<void>): Promise<void> {
+  // Nested: already inside an open txn on this stack — do not queue (would deadlock).
+  if (txDepth > 0) {
+    await runTransaction(work)
+    return
+  }
+
+  const run = txQueue.then(
+    () => runTransaction(work),
+    () => runTransaction(work),
+  )
+  txQueue = run.then(
+    () => undefined,
+    () => undefined,
+  )
+  await run
 }
 
 /**

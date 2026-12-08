@@ -650,14 +650,18 @@ function onPage(event: { page: number; rows: number }) {
         <Column field="materialCode" :header="t('assetScanResult.materialCode')" />
         <Column field="materialName" :header="t('assetScanResult.materialName')" />
         <Column field="materialEnName" :header="t('assetScanResult.materialEnName')" />
-        <Column field="wPosition" :header="t('assetScanResult.wPosition')" />
-        <Column field="warehouseName" :header="t('assetScanResult.warehouseName')" />
-        <Column field="materialUnitNo" :header="t('assetScanResult.materialUnitNo')" />
-        <Column field="orderCode" :header="t('assetScanResult.orderCode')" />
         <Column field="responsibleUnit" :header="t('assetScanResult.responsibleUnit')"
           header-class="!max-w-30 !whitespace-normal" />
+        <Column field="orderCode" :header="t('assetScanResult.orderCode')" />
+        <Column field="materialUnitNo" :header="t('assetScanResult.materialUnitNo')" />
         <Column field="count" :header="t('assetScanResult.count')" />
-        <Column field="scanCount" :header="t('assetScanResult.scanCount')" />
+        <Column field="warehouseName" :header="t('assetScanResult.warehouseName')" />
+        <Column field="wPosition" :header="t('assetScanResult.wPosition')" />
+        <Column field="scanOrg" :header="t('assetScanResult.scanOrg')">
+          <template #body="{ data }">
+            <span v-if="!loading">{{ data.scanOrg || '—' }}</span>
+          </template>
+        </Column>
         <Column field="scanWPosition" :header="t('assetScanResult.scanWPosition')">
           <template #body="{ data }">
             <span v-if="!loading">{{ data.scanWPosition || '—' }}</span>
@@ -670,6 +674,8 @@ function onPage(event: { page: number; rows: number }) {
             <span v-else-if="!loading">{{ data.scanResult || '—' }}</span>
           </template>
         </Column>
+        <Column field="scanCount" :header="t('assetScanResult.scanCount')"
+          header-class="!max-w-30 !whitespace-normal" />
         <Column field="scanName" :header="t('assetScanResult.scanName')">
           <template #body="{ data }">
             <span v-if="!loading">{{ data.scanName || '—' }}</span>

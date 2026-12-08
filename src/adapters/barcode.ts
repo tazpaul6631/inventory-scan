@@ -44,7 +44,7 @@ async function requestCameraPermission(ml: MlKit): Promise<void> {
  * Google Code Scanner only — no module install wait.
  * If unsupported / module missing, fail immediately so UI opens html5.
  */
-async function scanBarcodeNative(): Promise<ScanResult> {
+async function scanBarcodeNative(): Promise<ScanResult[]> {
   if (skipMlKit) throw new Error(trError('useLiveScan'))
 
   const ml = await loadMlKit()
@@ -83,21 +83,33 @@ async function scanBarcodeNative(): Promise<ScanResult> {
       ],
       autoZoom: true,
     })
-    const first = barcodes[0]
-    const value = first?.rawValue?.trim()
-    if (!value) throw new Error(trError('scanEmpty'))
-    const format = String(first.format ?? '')
-    const kind = format.toLowerCase().includes('qr') ? 'qr' : 'barcode'
-    return { value, format, kind }
+    const results = barcodes.flatMap((item) => {
+      const value = item.rawValue?.trim()
+      if (!value) return []
+      const format = String(item.format ?? '')
+      const kind = format.toLowerCase().includes('qr') ? 'qr' : 'barcode'
+      const result: ScanResult = { value, format, kind }
+      return [result]
+    })
+    if (!results.length) throw new Error(trError('scanEmpty'))
+    return results
   } catch (err) {
     if (!isScanCanceled(err)) markSkipMlKit()
     throw err
   }
 }
 
-export async function scanOnce(): Promise<ScanResult> {
+/** Every barcode ML Kit read in this frame. Native only. */
+export async function scanAll(): Promise<ScanResult[]> {
   if (isNative()) return scanBarcodeNative()
   throw new Error(trError('useLiveScan'))
+}
+
+export async function scanOnce(): Promise<ScanResult> {
+  const results = await scanAll()
+  const first = results[0]
+  if (!first) throw new Error(trError('scanEmpty'))
+  return first
 }
 
 let liveScanAbort: (() => void) | null = null

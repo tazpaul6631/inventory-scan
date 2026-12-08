@@ -119,6 +119,8 @@ export interface CreateAiScanResultRequest {
   /** Position the user had selected when scanning (not the asset's original position). */
   scanWPositionId?: number | null
   scanWPosition?: string | null
+  /** Organization Select value at scan time (name or code). */
+  scanOrg?: string | null
   /** How the code was entered: "Scan" (camera/wedge) or "KeyInput" (manual). */
   method?: string | null
 }
@@ -140,6 +142,8 @@ export interface CreateScanFailLogRequest {
   createdBy: string
   scanWPositionId?: number | null
   scanWPosition?: string | null
+  /** Organization Select value at scan time (name or code). */
+  scanOrg?: string | null
   /** How the code was entered: "Scan" (camera/wedge) or "KeyInput" (manual). */
   method?: string | null
   image?: Blob | null
@@ -152,6 +156,8 @@ export interface SyncScanFailLogItem {
   createdBy: string
   scanWPositionId?: number | null
   scanWPosition?: string | null
+  /** Organization Select value at scan time (name or code). */
+  scanOrg?: string | null
   /** How the code was entered: "Scan" (camera/wedge) or "KeyInput" (manual). */
   method?: string | null
   image?: Blob | null

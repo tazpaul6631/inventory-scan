@@ -226,6 +226,7 @@ export function useOfflineScanCommandSync() {
           createdBy: item.createdBy,
           scanWPositionId: item.scanWPositionId,
           scanWPosition: item.scanWPosition,
+          scanOrg: item.scanOrg,
           method: item.method,
           ...(image ? { image } : {}),
         })

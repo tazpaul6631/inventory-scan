@@ -318,7 +318,8 @@ const submit = handleSubmit(async (values) => {
 </script>
 
 <template>
-  <div class="grid min-h-dvh max-h-dvh grid-rows-1 place-items-center overflow-y-auto lg:place-items-stretch lg:!p-0"
+  <div
+    class="grid min-h-[var(--app-height,100dvh)] max-h-[var(--app-height,100dvh)] grid-rows-1 place-items-center overflow-y-auto lg:place-items-stretch lg:!p-0"
     :style="{ padding: 'calc(16px + var(--safe-top)) calc(16px + var(--safe-right)) calc(16px + var(--safe-bottom)) calc(16px + var(--safe-left))' }"
     :data-shell="shell">
     <!-- <section
@@ -347,9 +348,10 @@ const submit = handleSubmit(async (values) => {
       <template v-if="isMobileLogin">
         <div>
           <FloatLabel variant="on">
-            <Select input-id="factory" v-model="factory" v-bind="factoryAttrs" :options="factoryOptions"
-              option-label="label" option-value="value" :invalid="Boolean(errors.factory)" class="w-full"
-              :loading="loadingFactories" @before-show="onFactoryShow" @update:model-value="onFactoryChange" />
+            <Select input-id="factory" v-model="factory" v-bind="factoryAttrs" append-to="body"
+              :options="factoryOptions" option-label="label" option-value="value"
+              :invalid="Boolean(errors.factory)" class="w-full" :loading="loadingFactories"
+              @before-show="onFactoryShow" @update:model-value="onFactoryChange" />
             <label for="factory">{{ t('auth.factory') }}</label>
           </FloatLabel>
           <small class="p-error">{{ errors.factory }}</small>

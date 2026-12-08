@@ -35,7 +35,7 @@ function goHome() {
 </script>
 
 <template>
-    <div class="grid min-h-dvh max-h-dvh place-items-center overflow-y-auto"
+    <div class="grid min-h-[var(--app-height,100dvh)] max-h-[var(--app-height,100dvh)] place-items-center overflow-y-auto"
         :style="{ padding: 'calc(16px + var(--safe-top)) calc(16px + var(--safe-right)) calc(16px + var(--safe-bottom)) calc(16px + var(--safe-left))' }">
         <div
             class="mx-auto grid w-full max-w-[420px] gap-3.5 rounded-2xl border border-line bg-white p-2.5 text-center shadow-panel md:max-w-[460px] md:p-7">

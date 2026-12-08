@@ -51,6 +51,27 @@ export async function baseQueryAssetInfoScanViewResult(params?: AssetQueryResult
   return data
 }
 
+/** Drop null / undefined / empty-string so BE only sees selected filters. */
+function omitEmptyAssetQuery(params: AssetQueryResultRequest): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue
+    out[key] = value
+  }
+  return out
+}
+
+/**
+ * Filtered base list for Apply (org and/or position).
+ * Paginated like basequeryresult; omit empty filter fields in the body.
+ */
+export async function getAssetInfoScanBaseList(params?: AssetQueryResultRequest) {
+  const { data } = await http.post<ApiResponse<AssetInfoScanResultQueryResult>>(
+    '/asset/aisrvc/getbaselist',
+    omitEmptyAssetQuery(params ?? {}),
+  )
+  return data
+}
 
 function toAiScanCommandBody(params: CreateAiScanResultRequest): CreateAiScanResultRequest {
   return {
@@ -70,6 +91,7 @@ function toAiScanCommandBody(params: CreateAiScanResultRequest): CreateAiScanRes
     scanBy: params.scanBy,
     scanWPositionId: params.scanWPositionId ?? null,
     scanWPosition: params.scanWPosition ?? null,
+    scanOrg: params.scanOrg ?? null,
     method: params.method ?? null,
   }
 }
@@ -93,6 +115,7 @@ function appendScanCommandForm(form: FormData, params: CreateAiScanResultRequest
   form.append('ScanBy', params.scanBy)
   if (params.scanWPositionId != null) form.append('ScanWPositionId', String(params.scanWPositionId))
   if (params.scanWPosition != null) form.append('ScanWPosition', params.scanWPosition)
+  if (params.scanOrg != null && params.scanOrg !== '') form.append('ScanOrg', params.scanOrg)
   if (params.method != null && params.method !== '') form.append('Method', params.method)
 }
 
@@ -148,6 +171,9 @@ export async function syncAiScanResultsBatch(items: SyncAiScanResultItem[]) {
       appendIndexed(form, index, 'ScanWPositionId', String(base.scanWPositionId))
     }
     if (base.scanWPosition != null) appendIndexed(form, index, 'ScanWPosition', base.scanWPosition)
+    if (base.scanOrg != null && base.scanOrg !== '') {
+      appendIndexed(form, index, 'ScanOrg', base.scanOrg)
+    }
     if (base.method != null && base.method !== '') appendIndexed(form, index, 'Method', base.method)
     if (item.image) appendIndexed(form, index, 'Image', item.image, 'evidence.jpg')
   })
@@ -164,6 +190,7 @@ export async function createScanFailLog(params: CreateScanFailLogRequest) {
   form.append('CreatedBy', params.createdBy)
   if (params.scanWPositionId != null) form.append('ScanWPositionId', String(params.scanWPositionId))
   if (params.scanWPosition != null) form.append('ScanWPosition', params.scanWPosition)
+  if (params.scanOrg != null && params.scanOrg !== '') form.append('ScanOrg', params.scanOrg)
   if (params.method != null && params.method !== '') form.append('Method', params.method)
   if (params.image) {
     form.append('Image', params.image, 'evidence.jpg')
@@ -184,6 +211,9 @@ export async function syncScanFailLogsBatch(items: SyncScanFailLogItem[]) {
       appendIndexed(form, index, 'ScanWPositionId', String(item.scanWPositionId))
     }
     if (item.scanWPosition != null) appendIndexed(form, index, 'ScanWPosition', item.scanWPosition)
+    if (item.scanOrg != null && item.scanOrg !== '') {
+      appendIndexed(form, index, 'ScanOrg', item.scanOrg)
+    }
     if (item.method != null && item.method !== '') appendIndexed(form, index, 'Method', item.method)
     if (item.image) appendIndexed(form, index, 'Image', item.image, 'evidence.jpg')
   })
