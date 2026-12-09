@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useToast } from 'primevue/usetoast'
 import DataTable from 'primevue/datatable'
@@ -101,8 +101,7 @@ let scanByLoaded = false
 let loadRequestId = 0
 
 /**
- * Typed text filters (vatNo / responsibleUnit). The inputs are only drafts; they are applied when the
- * drawer closes. Every other filter (select, date range, checkbox) is applied as soon as it changes.
+ * Drawer fields are drafts until Search. Applied copies are what paging and export send.
  */
 let appliedVatNo = ''
 let appliedResponsibleUnit = ''
@@ -319,7 +318,7 @@ function scanRangeParams(): { scanAtFrom?: string; scanAtTo?: string } {
   }
 }
 
-/** Live select / date / checkbox values plus the already-applied text filters, as API filters. */
+/** Current drawer drafts, as API filters. Sent only after Search, reset, or a cycle change. */
 function buildAppliedFilters(): AppliedFilters {
   return {
     ...(factoryId.value != null ? { factoryId: factoryId.value } : {}),
@@ -464,12 +463,6 @@ function onResetFilters() {
   reloadFromFirstPage()
 }
 
-/** Select / checkbox changed: apply right away and reload from the first page. */
-function onFilterChange() {
-  commitFilters()
-  reloadFromFirstPage()
-}
-
 function onFactoryChange() {
   warehouseId.value = null
   orderCode.value = null
@@ -479,37 +472,19 @@ function onFactoryChange() {
   orderCodesLoadedFor = null
   resetWPositionFilter()
   resetScanWPositionFilter()
-  onFilterChange()
 }
 
 function onWarehouseChange() {
   resetWPositionFilter()
   resetScanWPositionFilter()
-  onFilterChange()
 }
 
-function onDatesChange(value: unknown) {
-  const range = Array.isArray(value) ? value : null
-  const hasStart = Boolean(range?.[0])
-  const hasEnd = Boolean(range?.[1])
-  // Wait for both ends; also reload when the range is cleared.
-  if (hasStart && !hasEnd) return
-  onFilterChange()
-}
-
-/** Drawer closed: apply the typed vatNo / responsibleUnit; no request when nothing changed. */
-function applyTextFilters() {
-  appliedVatNo = vatNo.value.trim()
-  appliedResponsibleUnit = responsibleUnit.value.trim()
-  const next = buildAppliedFilters()
-  if (JSON.stringify(next) === JSON.stringify(appliedFilters)) return
-  appliedFilters = next
+/** Search commits every drawer draft, reloads the first page, then closes the drawer. */
+function onSearchFilters() {
+  commitFilters()
   reloadFromFirstPage()
+  filterDrawerVisible.value = false
 }
-
-watch(filterDrawerVisible, (open) => {
-  if (!open) applyTextFilters()
-})
 
 /** Chip color follows isError > isWarning > isSuccess. Null means plain text. */
 function scanResultSeverity(row: ViewAssetInfoScanResult): 'danger' | 'warn' | 'success' | null {
@@ -549,19 +524,23 @@ function onPage(event: { page: number; rows: number }) {
       </template>
     </div>
 
-    <Drawer v-model:visible="filterDrawerVisible" position="right" :header="t('assetScanResult.filtersTitle')">
+    <Drawer v-model:visible="filterDrawerVisible" position="right" :header="t('assetScanResult.filtersTitle')"
+      :style="{ width: 'min(20rem, 96vw)' }">
       <div class="flex items-center gap-2 text-sm">
-        <Checkbox v-model="isCompleteOnly" :binary="true" input-id="scan-result-is-complete"
-          @update:model-value="onFilterChange" />
+        <Checkbox v-model="isCompleteOnly" :binary="true" input-id="scan-result-is-complete" />
         <label for="scan-result-is-complete" class="cursor-pointer select-none whitespace-nowrap">
           {{ t('assetScanResult.isComplete') }}
         </label>
+        <div class="justify-end self-end ml-auto">
+          <Button icon="pi pi-search" :label="t('common.search')" :aria-label="t('common.search')"
+            @click="onSearchFilters" />
+        </div>
       </div>
-      <div class="grid grid-cols-1 gap-5 pt-5 md:grid-cols-1">
+      <div class="grid grid-cols-1 gap-3 pt-3 md:grid-cols-1">
         <FloatLabel class="w-full">
           <IconField>
             <InputText id="scan-result-vat-no" v-model="vatNo" class="w-full" autocomplete="off"
-              @keyup.enter="filterDrawerVisible = false" />
+              @keyup.enter="onSearchFilters" />
             <InputIcon v-if="vatNo" class="cursor-pointer" @click="vatNo = ''">
               <i class="pi pi-times" />
             </InputIcon>
@@ -575,9 +554,15 @@ function onPage(event: { page: number; rows: number }) {
           <label for="scan-result-factory">{{ t('assetScanResult.factory') }}</label>
         </FloatLabel>
         <FloatLabel class="w-full">
+          <Select input-id="scan-result-warehouse" v-model="warehouseId" :options="warehouseOptions"
+            option-label="label" option-value="value" show-clear class="w-full" :loading="loadingWarehouses"
+            @before-show="loadWarehouseOptions" @update:model-value="onWarehouseChange" />
+          <label for="scan-result-warehouse">{{ t('assetScanResult.warehouse') }}</label>
+        </FloatLabel>
+        <FloatLabel class="w-full">
           <IconField>
             <InputText id="scan-result-responsible-unit" v-model="responsibleUnit" class="w-full" autocomplete="off"
-              @keyup.enter="filterDrawerVisible = false" />
+              @keyup.enter="onSearchFilters" />
             <InputIcon v-if="responsibleUnit" class="cursor-pointer" @click="responsibleUnit = ''">
               <i class="pi pi-times" />
             </InputIcon>
@@ -587,41 +572,35 @@ function onPage(event: { page: number; rows: number }) {
         <FloatLabel class="w-full">
           <Select input-id="scan-result-order-code" v-model="orderCode" :options="orderCodeOptions" option-label="label"
             option-value="value" show-clear filter class="w-full" :loading="loadingOrderCodes"
-            @before-show="loadOrderCodeOptions" @update:model-value="onFilterChange" />
+            @before-show="loadOrderCodeOptions" />
           <label for="scan-result-order-code">{{ t('assetScanResult.orderCode') }}</label>
-        </FloatLabel>
-        <FloatLabel class="w-full">
-          <Select input-id="scan-result-warehouse" v-model="warehouseId" :options="warehouseOptions"
-            option-label="label" option-value="value" show-clear class="w-full" :loading="loadingWarehouses"
-            @before-show="loadWarehouseOptions" @update:model-value="onWarehouseChange" />
-          <label for="scan-result-warehouse">{{ t('assetScanResult.warehouse') }}</label>
         </FloatLabel>
         <FloatLabel class="w-full">
           <Select input-id="scan-result-wPosition" v-model="wPosition" :options="wPositionOptions" option-label="label"
             option-value="value" show-clear filter class="w-full" :loading="loadingwPosition"
-            @before-show="loadwPositionOptions" @update:model-value="onFilterChange" />
+            @before-show="loadwPositionOptions" />
           <label for="scan-result-wPosition">{{ t('assetScanResult.wPosition') }}</label>
         </FloatLabel>
         <FloatLabel class="w-full">
           <Select input-id="scan-result-scan-wPosition" v-model="scanWPosition" :options="scanWPositionOptions"
             option-label="label" option-value="value" show-clear filter class="w-full" :loading="loadingScanWPosition"
-            @before-show="loadScanWPositionOptions" @update:model-value="onFilterChange" />
+            @before-show="loadScanWPositionOptions" />
           <label for="scan-result-scan-wPosition">{{ t('assetScanResult.scanWPosition') }}</label>
         </FloatLabel>
         <FloatLabel class="w-full">
           <Select input-id="scan-result-scan-by" v-model="scanBy" :options="scanByOptions" option-label="label"
             option-value="value" show-clear filter class="w-full" :loading="loadingScanBy"
-            @before-show="loadScanByOptions" @update:model-value="onFilterChange" />
+            @before-show="loadScanByOptions" />
           <label for="scan-result-scan-by">{{ t('assetScanResult.scanName') }}</label>
         </FloatLabel>
         <FloatLabel class="w-full">
           <Select input-id="scan-result-scan-result" v-model="scanResult" :options="scanResultOptions"
-            option-label="label" option-value="value" show-clear class="w-full" @update:model-value="onFilterChange" />
+            option-label="label" option-value="value" show-clear class="w-full" />
           <label for="scan-result-scan-result">{{ t('assetScanResult.scanResult') }}</label>
         </FloatLabel>
         <FloatLabel class="w-full">
           <DatePicker input-id="scan-result-scan-at" v-model="dates" selection-mode="range" :manual-input="false"
-            date-format="dd/mm/yy" show-clear class="w-full" @update:model-value="onDatesChange" />
+            date-format="dd/mm/yy" show-clear class="w-full" />
           <label for="scan-result-scan-at">{{ t('assetScanResult.scanDateRange') }}</label>
         </FloatLabel>
       </div>

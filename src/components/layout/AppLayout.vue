@@ -24,38 +24,38 @@ const auth = useAuthStore()
 const { session } = storeToRefs(auth)
 const open = ref(false)
 const collapsed = ref(false)
-const hoverOpen = ref(false)
+// const hoverOpen = ref(false)
 const shell = ref<DeviceShell>(detectDeviceShell())
 const platformIsNative = computed(isNative)
 const appShell = computed(() => platformIsNative.value || shell.value === 'mobile')
 const isDrawer = computed(() => shell.value !== 'web' || platformIsNative.value)
 const webIconRail = computed(() => !isDrawer.value && collapsed.value)
-const showBackdrop = computed(() => (isDrawer.value && open.value) || (webIconRail.value && hoverOpen.value))
+const showBackdrop = computed(() => isDrawer.value && open.value)
 const localeSelect = ref<{ hide?: () => void }>()
-let hoverCloseTimer: ReturnType<typeof setTimeout> | null = null
+// let hoverCloseTimer: ReturnType<typeof setTimeout> | null = null
 
-function dismissChromePopups() {
-  localeSelect.value?.hide?.()
-}
+// function dismissChromePopups() {
+//   localeSelect.value?.hide?.()
+// }
 
 function refreshShell() {
   shell.value = detectDeviceShell()
 }
 
-function clearHoverTimer() {
-  if (!hoverCloseTimer) return
-  clearTimeout(hoverCloseTimer)
-  hoverCloseTimer = null
-}
+// function clearHoverTimer() {
+//   if (!hoverCloseTimer) return
+//   clearTimeout(hoverCloseTimer)
+//   hoverCloseTimer = null
+// }
 
-function canHoverExpand() {
-  return webIconRail.value && window.matchMedia('(hover: hover) and (pointer: fine)').matches
-}
+// function canHoverExpand() {
+//   return webIconRail.value && window.matchMedia('(hover: hover) and (pointer: fine)').matches
+// }
 
 function closeSidebar() {
   open.value = false
-  hoverOpen.value = false
-  clearHoverTimer()
+  // hoverOpen.value = false
+  // clearHoverTimer()
 }
 
 function toggleSidebar() {
@@ -63,24 +63,24 @@ function toggleSidebar() {
     open.value = !open.value
     return
   }
-  hoverOpen.value = false
+  // hoverOpen.value = false
   collapsed.value = !collapsed.value
 }
 
-function onSidebarEnter() {
-  if (!canHoverExpand()) return
-  clearHoverTimer()
-  dismissChromePopups()
-  hoverOpen.value = true
-}
+// function onSidebarEnter() {
+//   if (!canHoverExpand()) return
+//   clearHoverTimer()
+//   dismissChromePopups()
+//   hoverOpen.value = true
+// }
 
-function onSidebarLeave() {
-  if (!canHoverExpand()) return
-  clearHoverTimer()
-  hoverCloseTimer = setTimeout(() => {
-    hoverOpen.value = false
-  }, 160)
-}
+// function onSidebarLeave() {
+//   if (!canHoverExpand()) return
+//   clearHoverTimer()
+//   hoverCloseTimer = setTimeout(() => {
+//     hoverOpen.value = false
+//   }, 160)
+// }
 
 function onBackdrop() {
   closeSidebar()
@@ -99,7 +99,7 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('resize', refreshShell)
   window.removeEventListener('keydown', onKeydown)
-  clearHoverTimer()
+  // clearHoverTimer()
 })
 
 watch(isDrawer, (drawer) => {
@@ -196,12 +196,11 @@ watch(
   <div class="shell-wrap">
     <div v-if="!appShell" class="sidebar-backdrop" :class="{ show: showBackdrop }" :aria-hidden="!showBackdrop"
       @click="onBackdrop" />
-    <div class="shell" :class="{ drawer: isDrawer, collapsed: webIconRail, 'sidebar-hover': webIconRail && hoverOpen }">
+    <div class="shell" :class="{ drawer: isDrawer, collapsed: webIconRail }">
       <div class="shell-body">
         <div v-if="webIconRail" class="sidebar-rail-spacer" aria-hidden="true" />
-        <aside v-if="!appShell" class="sidebar" :class="{ open, hover: webIconRail && hoverOpen }"
-          @mouseenter="onSidebarEnter" @mouseleave="onSidebarLeave" @click.stop>
-          <RouterLink :to="homeTo" class="brand brand-btn" :title="hoverOpen ? undefined : t('app.name')"
+        <aside v-if="!appShell" class="sidebar" :class="{ open }" @click.stop>
+          <RouterLink :to="homeTo" class="brand brand-btn" :title="t('app.name')"
             @click="closeSidebar">
             <img class="brand-mark" src="/logo-icon.jpg" :alt="t('app.name')" />
             <div>
@@ -212,7 +211,7 @@ watch(
             <div v-for="group in navGroups" :key="group.key" class="sidebar-nav-group">
               <div class="sidebar-nav-label">{{ group.label }}</div>
               <RouterLink v-for="link in group.items" :key="link.to" :to="link.to" class="nav-link"
-                :title="hoverOpen ? undefined : link.label" @click="closeSidebar">
+                :title="link.label" @click="closeSidebar">
                 <i :class="link.icon" />
                 <span>{{ link.label }}</span>
               </RouterLink>

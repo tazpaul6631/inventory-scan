@@ -48,13 +48,33 @@ function isTouchPrimaryDevice(): boolean {
   return navigator.maxTouchPoints > 0
 }
 
+function browserUserAgent(): string {
+  if (typeof navigator === 'undefined') return ''
+  return navigator.userAgent || ''
+}
+
+/** Phones stay on the mobile shell in landscape. Android tablets omit "Mobile". */
+function isPhoneUserAgent(ua: string): boolean {
+  return /iPhone|iPod|Windows Phone|webOS|BlackBerry|IEMobile|Opera Mini|Android.+Mobile/i.test(ua)
+}
+
+/** Desktop OS, including a narrow window or a touchscreen laptop. */
+function isDesktopUserAgent(ua: string): boolean {
+  if (/Android|iPhone|iPod|iPad/i.test(ua)) return false
+  return /Windows NT|Macintosh|Linux|CrOS|X11/i.test(ua)
+}
+
 export function detectDeviceShell(): DeviceShell {
   const forced = forcedShell()
   if (forced === 'mobile') return 'mobile'
   if (forced === 'web') return 'web'
 
+  const ua = browserUserAgent()
+  if (ua && isPhoneUserAgent(ua)) return 'mobile'
+  if (ua && isDesktopUserAgent(ua)) return 'web'
+
   const width = typeof window === 'undefined' ? 1280 : window.innerWidth
-  // Touch phones: stay on mobile Scan shell when rotated (often width > 768).
+  // Unknown devices only: touch phones stay mobile when rotated (often width > 768).
   if (isTouchPrimaryDevice() && width < 1024) return 'mobile'
   if (width < 768) return 'mobile'
   if (width < 1024) return 'tablet'
