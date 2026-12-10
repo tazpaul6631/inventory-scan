@@ -35,30 +35,12 @@ function forcedShell(): 'web' | 'mobile' | null {
   return null
 }
 
-/** Phone/tablet touch UI — keep mobile shell in landscape even when width ≥ 768. */
-function isTouchPrimaryDevice(): boolean {
-  if (typeof window === 'undefined') return false
-  try {
-    if (window.matchMedia('(hover: hover) and (pointer: fine)').matches) return false
-    if (window.matchMedia('(hover: none) and (pointer: coarse)').matches) return true
-    if (window.matchMedia('(pointer: coarse)').matches) return true
-  } catch {
-    // matchMedia unavailable
-  }
-  return navigator.maxTouchPoints > 0
-}
-
 function browserUserAgent(): string {
   if (typeof navigator === 'undefined') return ''
   return navigator.userAgent || ''
 }
 
-/** Phones stay on the mobile shell in landscape. Android tablets omit "Mobile". */
-function isPhoneUserAgent(ua: string): boolean {
-  return /iPhone|iPod|Windows Phone|webOS|BlackBerry|IEMobile|Opera Mini|Android.+Mobile/i.test(ua)
-}
-
-/** Desktop OS, including a narrow window or a touchscreen laptop. */
+/** Desktop OS, including a narrow window or a touchscreen laptop. Phones keep width-based layout. */
 function isDesktopUserAgent(ua: string): boolean {
   if (/Android|iPhone|iPod|iPad/i.test(ua)) return false
   return /Windows NT|Macintosh|Linux|CrOS|X11/i.test(ua)
@@ -70,12 +52,10 @@ export function detectDeviceShell(): DeviceShell {
   if (forced === 'web') return 'web'
 
   const ua = browserUserAgent()
-  if (ua && isPhoneUserAgent(ua)) return 'mobile'
   if (ua && isDesktopUserAgent(ua)) return 'web'
 
   const width = typeof window === 'undefined' ? 1280 : window.innerWidth
-  // Unknown devices only: touch phones stay mobile when rotated (often width > 768).
-  if (isTouchPrimaryDevice() && width < 1024) return 'mobile'
+  // Phones and unknown devices follow width only.
   if (width < 768) return 'mobile'
   if (width < 1024) return 'tablet'
   return 'web'

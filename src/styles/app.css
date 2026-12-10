@@ -63,6 +63,11 @@ body,
   overflow: hidden;
 }
 
+html,
+body {
+  touch-action: pan-x pan-y;
+}
+
 html.is-native {
   --safe-top: max(env(safe-area-inset-top, 0px), 24px);
   --safe-right: max(env(safe-area-inset-right, 0px), 0px);
@@ -1877,6 +1882,22 @@ body {
     justify-content: center;
     row-gap: 6px;
   }
+
+  .topbar {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .asset-scan-results-page .min-w-70 {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .locale-select:not(.compact) {
+    min-width: 0;
+    max-width: 100%;
+    flex: 1 1 12rem;
+  }
 }
 
 .locale-select {
@@ -1950,8 +1971,37 @@ body {
   color: white;
 }
 
+.p-select-overlay,
+.p-datepicker-panel,
+.p-menu {
+  box-sizing: border-box;
+  max-width: calc(100vw - 1rem - var(--safe-left) - var(--safe-right));
+  max-height: min(22rem, calc(var(--app-height, 100dvh) - var(--safe-top) - var(--safe-bottom) - 4rem));
+}
+
+.p-select-overlay {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.p-select-overlay .p-select-list-container {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.p-datepicker-panel,
+.p-menu {
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .p-select-dropdown {
-  height: stretch;
+  align-self: stretch;
+  height: auto;
 }
 
 .scan-page-dialog:not(.scan-result-dialog) .p-dialog-header,

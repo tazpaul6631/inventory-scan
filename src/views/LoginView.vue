@@ -15,13 +15,12 @@ import Password from '@/components/ui/AppPassword.vue'
 import { createLoginSchema } from '@/schemas/login'
 import { useSettingsStore } from '@/stores/settings'
 import LocaleSelect from '@/components/layout/LocaleSelect.vue'
-import { detectDeviceShell, homePathForShell, type DeviceShell } from '@/adapters/platform'
+import { detectDeviceShell, homePathForShell, isNative, type DeviceShell } from '@/adapters/platform'
 import { useAuthStore } from '@/stores/auth'
 import {
   cancelLiveScan,
   isScanCanceled,
-  preferLiveScan,
-  scanOnce,
+  scanNativeOnly,
   scanOnceLive,
 } from '@/adapters/barcode'
 import type { ScanResult } from '@/types'
@@ -252,15 +251,12 @@ async function scanStaffId() {
   credentialError.value = ''
   try {
     let result: ScanResult
-    if (preferLiveScan()) {
-      result = await scanWithLiveFallback()
+    if (isNative()) {
+      const first = (await scanNativeOnly())[0]
+      if (!first) return
+      result = first
     } else {
-      try {
-        result = await scanOnce()
-      } catch (err) {
-        if (isScanCanceled(err)) return
-        result = await scanWithLiveFallback()
-      }
+      result = await scanWithLiveFallback()
     }
     const code = result.value.trim()
     if (!code) return

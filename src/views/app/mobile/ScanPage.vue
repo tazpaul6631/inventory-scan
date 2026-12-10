@@ -15,12 +15,11 @@ import { useScan } from '@/composables/useScan'
 import { useBarcodeWedge } from '@/composables/useBarcodeWedge'
 import {
   cancelLiveScan,
-  forcePreferLiveScan,
   isScanCanceled,
-  preferLiveScan,
-  scanAll,
+  scanNativeOnly,
   scanOnceLive,
 } from '@/adapters/barcode'
+import { isNative } from '@/adapters/platform'
 import { useAuthStore } from '@/stores/auth'
 import { useNetworkStore } from '@/stores/network'
 import {
@@ -2799,20 +2798,13 @@ async function checkQR() {
   try {
     let results: ScanResult[]
     try {
-      if (preferLiveScan()) {
-        results = [await scanWithLiveFallback()]
+      if (isNative()) {
+        results = await scanNativeOnly()
       } else {
-        try {
-          results = await scanAll()
-        } catch (err) {
-          if (isScanCanceled(err)) return
-          forcePreferLiveScan()
-          results = [await scanWithLiveFallback()]
-        }
+        results = [await scanWithLiveFallback()]
       }
     } catch (err) {
       if (isScanCanceled(err)) return
-      forcePreferLiveScan()
       toast.add({
         severity: 'warn',
         summary: t('scan.scanFallbackManual'),

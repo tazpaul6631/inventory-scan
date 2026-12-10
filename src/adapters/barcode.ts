@@ -42,10 +42,11 @@ async function requestCameraPermission(ml: MlKit): Promise<void> {
 
 /**
  * Google Code Scanner only — no module install wait.
- * If unsupported / module missing, fail immediately so UI opens html5.
+ * `persistSkip` is for login fallback. The scan-page button passes false so
+ * Back or an empty read never writes `skipMlKit`.
  */
-async function scanBarcodeNative(): Promise<ScanResult[]> {
-  if (skipMlKit) throw new Error(trError('useLiveScan'))
+async function scanBarcodeNative(persistSkip = true): Promise<ScanResult[]> {
+  if (persistSkip && skipMlKit) throw new Error(trError('useLiveScan'))
 
   const ml = await loadMlKit()
   const { BarcodeScanner, BarcodeFormat } = ml
@@ -53,7 +54,7 @@ async function scanBarcodeNative(): Promise<ScanResult[]> {
   try {
     const { supported } = await BarcodeScanner.isSupported()
     if (!supported) {
-      markSkipMlKit()
+      if (persistSkip) markSkipMlKit()
       throw new Error(trError('useLiveScan'))
     }
 
@@ -61,7 +62,7 @@ async function scanBarcodeNative(): Promise<ScanResult[]> {
       const { available } = await BarcodeScanner.isGoogleBarcodeScannerModuleAvailable()
       if (!available) {
         // Do not installGoogleBarcodeScannerModule() — that can hang ~60s on weak/no-GMS phones.
-        markSkipMlKit()
+        if (persistSkip) markSkipMlKit()
         throw new Error(trError('useLiveScan'))
       }
     }
@@ -91,12 +92,21 @@ async function scanBarcodeNative(): Promise<ScanResult[]> {
       const result: ScanResult = { value, format, kind }
       return [result]
     })
-    if (!results.length) throw new Error(trError('scanEmpty'))
+    if (!results.length) {
+      // Back from the Google scanner often returns no barcodes.
+      if (!persistSkip) throw new Error('canceled')
+      throw new Error(trError('scanEmpty'))
+    }
     return results
   } catch (err) {
-    if (!isScanCanceled(err)) markSkipMlKit()
+    if (persistSkip && !isScanCanceled(err)) markSkipMlKit()
     throw err
   }
+}
+
+/** ML Kit for the scan page. Does not read or write `skipMlKit`. */
+export function scanNativeOnly(): Promise<ScanResult[]> {
+  return scanBarcodeNative(false)
 }
 
 /** Every barcode ML Kit read in this frame. Native only. */
