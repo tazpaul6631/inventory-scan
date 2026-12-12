@@ -27,6 +27,7 @@ export interface ViewValidateUser {
   password?: string | null
   allowWeb?: boolean
   isActive?: boolean
+  isAdmin?: boolean
   roleId?: string
   roleName?: string | null
   avatar?: string | null

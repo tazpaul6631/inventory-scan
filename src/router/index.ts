@@ -1,11 +1,17 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { useAuthStore } from '@/stores/auth'
-import { homePathForShell, pathMatchesShell } from '@/adapters/platform'
+import { homePathForShell, loginRouteName, pathMatchesShell } from '@/adapters/platform'
 
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [
+    {
+      path: '/login/mobile',
+      name: 'login-mobile',
+      component: () => import('@/views/LoginView.vue'),
+      meta: { public: true },
+    },
     {
       path: '/login',
       name: 'login',
@@ -17,7 +23,10 @@ const router = createRouter({
       component: AppLayout,
       children: [
         { path: '', redirect: { name: 'login' } },
-        { path: 'web', redirect: { name: 'web-users' } },
+        { path: 'web', redirect: () => {
+          const auth = useAuthStore()
+          return homePathForShell(auth.session?.cycleId, auth.session?.isAdmin === true)
+        } },
         { path: 'web/users', name: 'web-users', component: () => import('@/views/web/UsersPage.vue') },
         {
           path: 'web/cycles',
@@ -68,24 +77,30 @@ const router = createRouter({
   ],
 })
 
+function isLoginRoute(name: unknown): boolean {
+  return name === 'login' || name === 'login-mobile'
+}
+
 router.beforeEach((to) => {
   const auth = useAuthStore()
+  const cycleId = auth.session?.cycleId
   if (!auth.loaded) {
     if (to.meta.public) return true
     return false
   }
   if (auth.unauthorized) {
-    return to.name !== 'login'
+    return !isLoginRoute(to.name)
   }
-  if (to.meta.public) {
-    // Incomplete mobile offline download must stay on login (do not bounce to home).
-    if (auth.canEnterApp && to.name === 'login') return homePathForShell()
-    return true
-  }
+  if (to.meta.public) return true
   if (!auth.canEnterApp) {
-    return { name: 'login', query: { redirect: to.fullPath } }
+    return { name: loginRouteName(to.path, cycleId), query: { redirect: to.fullPath } }
   }
-  if (!pathMatchesShell(to.path)) return homePathForShell()
+  if (!pathMatchesShell(to.path, cycleId)) {
+    return homePathForShell(cycleId, auth.session?.isAdmin === true)
+  }
+  if (to.name === 'web-cycles' && auth.session?.isAdmin !== true) {
+    return homePathForShell(cycleId, false)
+  }
   return true
 })
 

@@ -5,6 +5,7 @@ import { useToast } from 'primevue/usetoast'
 import DataTable from 'primevue/datatable'
 import Column from 'primevue/column'
 import { skeletonRows } from '@/composables/useTableSkeleton'
+import { useTablePaginator } from '@/composables/useTablePaginator'
 import Button from '@/components/ui/AppButton.vue'
 import InputText from '@/components/ui/AppInputText.vue'
 import FloatLabel from '@/components/ui/AppFloatLabel.vue'
@@ -19,6 +20,7 @@ import type { UserFormMode } from '@/schemas/user'
 import type { ViewUser } from '@/types/api'
 
 const { t } = useI18n()
+const { pageLinks, paginatorTemplate, pageReportTemplate } = useTablePaginator()
 const toast = useToast()
 const auth = useAuthStore()
 const loading = ref(false)
@@ -134,10 +136,8 @@ onMounted(() => {
     <div class="page-fill-panel table-wrap-fill rounded-2xl border border-line bg-white p-2 shadow-panel">
       <DataTable :value="loading ? skeletonRows : rows" :class="{ 'table-skeleton': loading }" striped-rows row-hover
         lazy paginator scrollable scroll-height="flex" :rows="pageSize" :total-records="total" :first="page * pageSize"
-        data-key="id"
-        paginatorTemplate="FirstPageLink PrevPageLink PageLinks NextPageLink LastPageLink RowsPerPageDropdown CurrentPageReport"
-        currentPageReportTemplate="Showing {first} to {last} of {totalRecords} entries"
-        :rowsPerPageOptions="[50, 100, 200]" @page="onPage">
+        data-key="id" :paginator-template="paginatorTemplate" :current-page-report-template="pageReportTemplate"
+        :rowsPerPageOptions="[50, 100, 200]" :page-link-size="pageLinks" @page="onPage">
         <template #empty>
           <div class="table-empty flex flex-col items-center justify-center gap-2 px-4 py-10 text-center text-muted">
             <i class="pi pi-inbox text-[1.75rem]" />
@@ -145,21 +145,21 @@ onMounted(() => {
             <p class="m-0">{{ t('user.emptyHint') }}</p>
           </div>
         </template>
-        <Column field="code" :header="t('user.code')" />
-        <Column field="name" :header="t('user.name')" />
-        <Column :header="t('user.allowWeb')">
+        <Column field="code" :header="t('user.code')" :header-style="{ 'padding': '0.5rem 0.75rem' }" />
+        <Column field="name" :header="t('user.name')" :header-style="{ 'padding': '0.5rem 0.75rem' }" />
+        <Column :header="t('user.allowWeb')" :header-style="{ 'padding': '0.5rem 0.75rem' }">
           <template #body="{ data }">
             <Tag v-if="!loading" :value="data.allowWeb ? t('common.yes') : t('common.no')"
               :severity="data.allowWeb ? 'success' : 'secondary'" />
           </template>
         </Column>
-        <Column :header="t('user.active')">
+        <Column :header="t('user.active')" :header-style="{ 'padding': '0.5rem 0.75rem' }">
           <template #body="{ data }">
             <Tag v-if="!loading" :value="data.isActive ? t('common.yes') : t('common.no')"
               :severity="data.isActive ? 'success' : 'secondary'" />
           </template>
         </Column>
-        <Column :header="t('common.actions')">
+        <Column :header="t('common.actions')" :header-style="{ 'padding': '0.5rem 0.75rem' }">
           <template #body="{ data }">
             <div v-if="!loading" class="flex flex-nowrap items-center gap-1">
               <Button icon="pi pi-eye" size="small" :raised="false" text rounded severity="secondary"

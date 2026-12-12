@@ -24,6 +24,7 @@ function sessionFromUser(user: ViewValidateUser): Session | null {
     name: user.name?.trim() || undefined,
     roleId: user.roleId,
     roleName: user.roleName ?? undefined,
+    isAdmin: user.isAdmin === true,
     accessToken: user.accessToken ?? undefined,
     refreshToken: user.refreshToken ?? undefined,
   }

@@ -123,6 +123,15 @@ async function ensureOfflineAssetScanResponsibleUnitColumn(): Promise<void> {
   )
 }
 
+/** Idempotent — DB đã tạo trước khi có cờ download_complete. */
+async function ensureOfflineCycleDownloadCompleteColumn(): Promise<void> {
+  await ensureColumn(
+    'offline_cycles',
+    'download_complete',
+    `ALTER TABLE offline_cycles ADD COLUMN download_complete INTEGER NOT NULL DEFAULT 0`,
+  )
+}
+
 async function ensureOfflinePositionCountColumns(): Promise<void> {
   await ensureColumn(
     'offline_positions',
@@ -183,6 +192,7 @@ async function applySchema(): Promise<void> {
   await ensureOfflineAssetScanProgressColumns()
   await ensureOfflineAssetScanResponsibleUnitColumn()
   await ensureOfflinePositionCountColumns()
+  await ensureOfflineCycleDownloadCompleteColumn()
   const rows = await query<{ version: number }>('SELECT version FROM schema_meta LIMIT 1')
   if (!rows.length) {
     await migrateSchema(0)

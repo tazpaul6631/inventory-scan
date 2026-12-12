@@ -15,7 +15,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useAuthStore } from '@/stores/auth'
 import { createBackup, watchAppPause } from '@/services/backup'
 import { applyLocale, normalizeLocale } from '@/i18n'
-import { homePathForShell, isNative, pathMatchesShell } from '@/adapters/platform'
+import { homePathForShell, isNative, loginRouteName, pathMatchesShell } from '@/adapters/platform'
 
 const { t } = useI18n()
 const toast = useToast()
@@ -50,10 +50,12 @@ watch(unauthorized, (open) => {
   redirectTimer = setInterval(() => {
     if (countdown.value <= 1) {
       stopRedirectTimer()
-      const redirect = route.path === '/login' ? '' : route.fullPath
+      const onLogin = route.name === 'login' || route.name === 'login-mobile'
+      const redirect = onLogin ? '' : route.fullPath
+      const name = loginRouteName(route.path, auth.session?.cycleId)
       void auth.expireSession().then(() =>
         router.replace({
-          name: 'login',
+          name,
           query: redirect ? { redirect } : {},
         }),
       )
@@ -73,18 +75,21 @@ onMounted(async () => {
     await auth.load()
     const intendedFull = intendedAtLoad
     const intendedPath = intendedFull.split(/[?#]/)[0]
+    const cycleId = auth.session?.cycleId
+    const onLoginForm = intendedPath === '/login' || intendedPath === '/login/mobile'
     if (!auth.isLoggedIn) {
-      if (intendedPath === '/login') {
-        // Keep the existing ?redirect= instead of replacing it with a bare login.
-        if (route.name !== 'login') await router.replace(intendedFull)
+      if (onLoginForm) {
+        if (route.path !== intendedPath) await router.replace(intendedFull)
       } else {
         await router.replace({
-          name: 'login',
+          name: loginRouteName(intendedPath),
           query: intendedPath === '/' ? {} : { redirect: intendedFull },
         })
       }
-    } else if (!pathMatchesShell(intendedPath) || intendedPath === '/' || intendedPath === '/login') {
-      await router.replace(homePathForShell())
+    } else if (onLoginForm) {
+      if (route.path !== intendedPath) await router.replace(intendedFull)
+    } else if (!pathMatchesShell(intendedPath, cycleId) || intendedPath === '/') {
+      await router.replace(homePathForShell(cycleId, auth.session?.isAdmin === true))
     } else {
       await router.replace(intendedFull)
     }

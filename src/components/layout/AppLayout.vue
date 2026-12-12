@@ -12,7 +12,7 @@ import { useAuthStore } from '@/stores/auth'
 import {
   detectDeviceShell,
   homePathForShell,
-  isNative,
+  isInstalledApp,
   pathMatchesShell,
   type DeviceShell,
 } from '@/adapters/platform'
@@ -26,9 +26,11 @@ const open = ref(false)
 const collapsed = ref(false)
 // const hoverOpen = ref(false)
 const shell = ref<DeviceShell>(detectDeviceShell())
-const platformIsNative = computed(isNative)
-const appShell = computed(() => platformIsNative.value || shell.value === 'mobile')
-const isDrawer = computed(() => shell.value !== 'web' || platformIsNative.value)
+const appShell = computed(
+  () => isInstalledApp() || route.path.startsWith('/app/mobile'),
+)
+const phoneWeb = computed(() => !appShell.value && shell.value === 'mobile')
+const isDrawer = computed(() => shell.value !== 'web' || isInstalledApp())
 const webIconRail = computed(() => !isDrawer.value && collapsed.value)
 const showBackdrop = computed(() => isDrawer.value && open.value)
 const localeSelect = ref<{ hide?: () => void }>()
@@ -112,10 +114,14 @@ watch(() => route.fullPath, () => {
 
 watch(appShell, () => {
   if (!auth.isLoggedIn) return
-  if (!pathMatchesShell(route.path)) void router.replace(homePathForShell())
+  if (!pathMatchesShell(route.path, session.value?.cycleId)) {
+    void router.replace(homePathForShell(session.value?.cycleId, session.value?.isAdmin === true))
+  }
 })
 
 // Mobile shell has no sidebar: its only page is the scan page (title is set below).
+const isAdmin = computed(() => session.value?.isAdmin === true)
+
 const navGroups = computed(() => {
   if (appShell.value) return []
   return [
@@ -123,8 +129,12 @@ const navGroups = computed(() => {
       key: 'web',
       label: t('nav.web'),
       items: [
-        { to: '/web/users', icon: 'pi pi-users', label: t('nav.users') },
-        { to: '/web/cycles', icon: 'pi pi-calendar', label: t('nav.cycles') },
+        ...(isAdmin.value
+          ? [
+            { to: '/web/users', icon: 'pi pi-users', label: t('nav.users') },
+            { to: '/web/cycles', icon: 'pi pi-calendar', label: t('nav.cycles') }
+          ]
+          : []),
         { to: '/web/factories', icon: 'pi pi-building', label: t('nav.factories') },
         { to: '/web/warehouses', icon: 'pi pi-box', label: t('nav.warehouses') },
         { to: '/web/positions', icon: 'pi pi-map-marker', label: t('nav.positions') },
@@ -136,7 +146,9 @@ const navGroups = computed(() => {
   ]
 })
 
-const homeTo = computed(() => (appShell.value ? '/app/mobile/scan' : '/web/users'))
+const homeTo = computed(
+  () => navGroups.value.flatMap((group) => group.items)[0]?.to ?? '/web/factories',
+)
 
 const title = computed(() => {
   if (appShell.value) return t('nav.mobileScan')
@@ -171,13 +183,14 @@ async function enforceMobileSessionContext() {
   if (enforcingMobileSession) return
   if (!appShell.value) return
   if (!auth.isLoggedIn) return
-  if (route.name === 'login') return
+  if (!isInstalledApp() && session.value?.cycleId == null) return
+  if (route.name === 'login' || route.name === 'login-mobile') return
   if (hasMobileSessionContext.value) return
 
   enforcingMobileSession = true
   try {
     await auth.logout()
-    await router.replace({ name: 'login' })
+    await router.replace({ name: 'login-mobile' })
   } finally {
     enforcingMobileSession = false
   }
@@ -200,8 +213,7 @@ watch(
       <div class="shell-body">
         <div v-if="webIconRail" class="sidebar-rail-spacer" aria-hidden="true" />
         <aside v-if="!appShell" class="sidebar" :class="{ open }" @click.stop>
-          <RouterLink :to="homeTo" class="brand brand-btn" :title="t('app.name')"
-            @click="closeSidebar">
+          <RouterLink :to="homeTo" class="brand brand-btn" :title="t('app.name')" @click="closeSidebar">
             <img class="brand-mark" src="/logo-icon.jpg" :alt="t('app.name')" />
             <div>
               <h1>{{ t('app.name') }}</h1>
@@ -210,8 +222,8 @@ watch(
           <nav class="sidebar-nav">
             <div v-for="group in navGroups" :key="group.key" class="sidebar-nav-group">
               <div class="sidebar-nav-label">{{ group.label }}</div>
-              <RouterLink v-for="link in group.items" :key="link.to" :to="link.to" class="nav-link"
-                :title="link.label" @click="closeSidebar">
+              <RouterLink v-for="link in group.items" :key="link.to" :to="link.to" class="nav-link" :title="link.label"
+                @click="closeSidebar">
                 <i :class="link.icon" />
                 <span>{{ link.label }}</span>
               </RouterLink>
@@ -224,19 +236,20 @@ watch(
         </aside>
         <div class="main">
           <header class="topbar">
-            <div class="flex min-w-0 items-center gap-2 text-cyan-700">
+            <div class="flex min-w-0 shrink items-center gap-2 text-cyan-700">
               <Button v-if="!appShell" class="menu-btn" icon="pi pi-bars" :aria-label="t('nav.menu')"
                 @click="toggleSidebar" />
-              <strong class="min-w-0 truncate text-xl">{{ title }}</strong>
+              <strong class="min-w-0 text-xl"
+                :class="shell === 'mobile' ? 'whitespace-normal leading-tight' : 'truncate'">{{ title }}</strong>
             </div>
-            <div class="flex min-w-0 shrink items-center gap-2">
+            <div class="flex shrink-0 items-center gap-2">
               <span v-if="appShell && hasMobileSessionContext"
                 class="min-w-0 truncate rounded-xl border border-line bg-background px-2 py-1 text-sm font-bold text-ink"
                 :title="sessionContextLabel">
                 {{ sessionContextLabel }}
               </span>
-              <LocaleSelect v-if="!appShell" ref="localeSelect" :compact="false" />
-              <UserMenu ref="userMenu" :compact="appShell" />
+              <LocaleSelect v-if="!appShell && !phoneWeb" ref="localeSelect" :compact="false" />
+              <UserMenu ref="userMenu" :compact="appShell" :phone-web="phoneWeb" />
             </div>
           </header>
           <section class="content">

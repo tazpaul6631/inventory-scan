@@ -119,7 +119,10 @@ export async function syncPositionsFromApi(params: { createdBy: string }) {
 }
 
 export async function getAreaList(params?: { factoryId?: number; warehouseId?: number }) {
-  const { data } = await http.post<ApiResponse<ViewArea[]>>('/category/pvc/getlist', params ?? {})
+  const { data } = await http.post<ApiResponse<ViewArea[]>>('/category/pvc/getlist', {
+    ...params,
+    hasAssetInfo: true,
+  })
   return data
 }
 

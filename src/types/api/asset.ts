@@ -75,6 +75,7 @@ export interface ViewAssetInfoScanResult extends ViewAssetInfo {
   isSuccess?: boolean
   isWarning?: boolean
   isError?: boolean
+  imageUrl?: string | null
 }
 
 export interface AssetInfoScanResultQueryResult {

@@ -61,20 +61,34 @@ export function detectDeviceShell(): DeviceShell {
   return 'web'
 }
 
-function isAppShell(): boolean {
+/** Installed app (native or `VITE_APP_SHELL=mobile`). The public site is not this. */
+export function isInstalledApp(): boolean {
   const forced = forcedShell()
   if (forced === 'mobile') return true
   if (forced === 'web') return false
-  return isNative() || detectDeviceShell() === 'mobile'
+  return isNative()
 }
 
-export function homePathForShell(): string {
-  return isAppShell() ? '/app/mobile/scan' : '/web/users'
+/** Mobile stocktake session, or the installed app. The public site follows `cycleId`, not window width. */
+export function isMobileSession(cycleId?: number | null): boolean {
+  return isInstalledApp() || cycleId != null
 }
 
-export function pathMatchesShell(path: string): boolean {
-  if (isAppShell()) return path.startsWith('/app/mobile')
+export function homePathForShell(cycleId?: number | null, isAdmin?: boolean): string {
+  if (isMobileSession(cycleId)) return '/app/mobile/scan'
+  return isAdmin ? '/web/users' : '/web/factories'
+}
+
+export function pathMatchesShell(path: string, cycleId?: number | null): boolean {
+  if (isMobileSession(cycleId)) return path.startsWith('/app/mobile')
   return path.startsWith('/web')
+}
+
+/** Login route for a path. Mobile scan and the mobile link use `login-mobile`. */
+export function loginRouteName(path: string, cycleId?: number | null): 'login' | 'login-mobile' {
+  if (isInstalledApp() || cycleId != null) return 'login-mobile'
+  if (path.startsWith('/app/mobile') || path.startsWith('/login/mobile')) return 'login-mobile'
+  return 'login'
 }
 
 /** Production website origin that must open outside the native WebView. */

@@ -154,8 +154,9 @@ export async function replaceCycles(rows: ViewCycle[]): Promise<void> {
       if (row.id == null) continue
       await run(
         `INSERT OR REPLACE INTO offline_cycles (
-          id, status, code, scan_date, description, created_at, created_by, updated_at, updated_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, status, code, scan_date, description, created_at, created_by, updated_at, updated_by,
+          download_complete
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
         [
           row.id,
           row.status ?? null,
@@ -957,8 +958,9 @@ export async function deleteScanCommandsWithMedia(ids: string[]): Promise<void> 
 }
 
 /**
- * After clean logout (no pending sync): wipe catalog, scan commands, media/files,
- * and unused legacy tables. Keeps `settings` + `schema_meta` so schema stays ready.
+ * After clean logout (no pending sync): drop scan commands, media/files, and unused
+ * legacy tables. Keeps the offline download (cycles, factories, warehouses, positions,
+ * organizations, asset scans) plus `settings` + `schema_meta`.
  */
 export async function clearOfflineStoreAfterLogout(): Promise<void> {
   const mediaRows = await query<{ path: string | null }>(`SELECT path FROM media`)
@@ -972,12 +974,6 @@ export async function clearOfflineStoreAfterLogout(): Promise<void> {
     }
   }
   await withTransaction(async () => {
-    await run('DELETE FROM offline_asset_scans')
-    await run('DELETE FROM offline_factories')
-    await run('DELETE FROM offline_cycles')
-    await run('DELETE FROM offline_warehouses')
-    await run('DELETE FROM offline_positions')
-    await run('DELETE FROM offline_organizations')
     await run('DELETE FROM offline_scan_commands')
     await run('DELETE FROM media')
     await run('DELETE FROM products')
@@ -1262,6 +1258,37 @@ export async function deleteOfflineAssetScansByLocation(params: {
     binds.push(params.warehouseId)
   }
   await run(`DELETE FROM offline_asset_scans WHERE ${where.join(' AND ')}`, binds)
+}
+
+export type StoredOfflineCycle = {
+  id: number | null
+  scanDate: string | null
+  /** True only after warehouses, positions, organizations, and asset scans all succeeded. */
+  downloadComplete: boolean
+}
+
+/** Mark a stored cycle usable only after every offline download API succeeded. */
+export async function setOfflineCycleDownloadComplete(cycleId: number): Promise<void> {
+  await run(`UPDATE offline_cycles SET download_complete = 1 WHERE id = ?`, [cycleId])
+}
+
+/** Latest cycle row plus whether its offline download finished every API. */
+export async function getStoredOfflineCycle(): Promise<StoredOfflineCycle> {
+  const rows = await query<{
+    id: number | null
+    scan_date: string | null
+    download_complete: number | null
+  }>(`SELECT id, scan_date, download_complete FROM offline_cycles ORDER BY id DESC LIMIT 1`)
+  const row = rows[0]
+  const id = row?.id == null ? null : Number(row.id)
+  if (id == null || !Number.isFinite(id)) {
+    return { id: null, scanDate: null, downloadComplete: false }
+  }
+  return {
+    id,
+    scanDate: row?.scan_date ?? null,
+    downloadComplete: Number(row?.download_complete ?? 0) === 1,
+  }
 }
 
 /** Row count after offline remap (used to detect under-download vs BE totalCount). */

@@ -438,6 +438,7 @@ const draftWarehouse = ref<string | null>(null)
 const draftPosition = ref<string | null>(null)
 const draftOrganization = ref<string | null>(null)
 const positionLabel = ref<string | null>(null)
+const organizationLabel = ref<string | null>(null)
 const responsibleUnit = ref<string | null>(null)
 const draftResponsibleUnit = ref<string | null>(null)
 const locationDialogOpen = ref(false)
@@ -1209,6 +1210,7 @@ function clearAllLocationFilters() {
   position.value = null
   positionLabel.value = null
   organization.value = null
+  organizationLabel.value = null
   responsibleUnit.value = null
   unknownBadgeCount.value = 0
   listFilter.value = 'all'
@@ -1291,6 +1293,7 @@ async function applyLocation() {
       position.value = null
       positionLabel.value = null
       organization.value = null
+      organizationLabel.value = null
       responsibleUnit.value = null
       locationDialogOpen.value = false
       unknownBadgeCount.value = 0
@@ -1308,6 +1311,9 @@ async function applyLocation() {
       ? (positionOptions.value.find((item) => item.value === draftPosition.value)?.label ?? null)
       : null
     organization.value = draftOrganization.value
+    organizationLabel.value = draftOrganization.value
+      ? (organizationOptions.value.find((item) => item.value === draftOrganization.value)?.label ?? null)
+      : null
     responsibleUnit.value = draftResponsibleUnit.value
     locationDialogOpen.value = false
     listFilter.value = 'all'
@@ -2058,15 +2064,22 @@ function clearResultOriginFields() {
 async function wrongOptionLabel(row: ScanTableRow) {
   const factoryId = row.factoryId ?? row.asset?.factoryId
   const fromAsset = row.asset?.tenantId?.trim() || ''
+  const orderCode = row.orderCode?.trim() || row.asset?.orderCode?.trim() || ''
   const tenantId =
     fromAsset ||
     (factoryId != null ? ((await getOfflineFactoryTenantId(factoryId))?.trim() ?? '') : '')
   const unit = (row.asset?.responsibleUnit ?? '').trim()
   const tenantLabel = tenantId ? tenantId.charAt(0).toUpperCase() + tenantId.slice(1) : ''
-  return [tenantLabel, unit].filter(Boolean).join(' ')
+  return [tenantLabel, unit].filter(Boolean).join(' ') + ' - ' + orderCode
 }
 
 const currentWarehouseLabel = computed(() => optionLabel(warehouseOptions.value, warehouse.value))
+const currentOrderCode = computed(() => {
+  const saved = organizationLabel.value?.trim() || ''
+  if (saved) return saved
+  if (!organization.value) return ''
+  return optionLabel(organizationOptions.value, organization.value)
+})
 const currentPositionLabel = computed(() => positionLabel.value?.trim() || '')
 
 async function fillResultDetailsFromRow(status: ResultStatus, row: ScanTableRow) {
@@ -3034,7 +3047,7 @@ async function checkQR() {
             @update:model-value="manual = String($event ?? '').toUpperCase()" @keydown.enter="submitManualDialog" />
           <label for="manual-input">{{ pendingEvidence ? t('scan.pendingEvidencePlaceholder') :
             t('scan.manualPlaceholder')
-          }}</label>
+            }}</label>
         </FloatLabel>
       </div>
       <div class="mt-4 flex justify-end gap-2">
@@ -3091,6 +3104,10 @@ async function checkQR() {
               <p class="scan-result-label">{{ t('scan.currentWarehouse') }}</p>
               <p :class="['scan-result-value', resultValueClass]">{{ currentWarehouseLabel }}</p>
             </div>
+            <div v-if="currentOrderCode" class="scan-result-row">
+              <p class="scan-result-label">{{ t('scan.currentOrderCode') }}</p>
+              <p :class="['scan-result-value', resultValueClass]">{{ currentOrderCode }}</p>
+            </div>
             <div v-if="currentPositionLabel" class="scan-result-row">
               <p class="scan-result-label">{{ t('scan.currentWposition') }}</p>
               <p :class="['scan-result-value', resultValueClass]">{{ currentPositionLabel }}</p>
@@ -3106,13 +3123,13 @@ async function checkQR() {
               <p class="scan-result-label">{{ t('scan.originWarehouse') }}</p>
               <p :class="['scan-result-value', resultValueClass]">{{ resultOriginalWarehouse }}</p>
             </div>
-            <div v-if="resultOriginalPosition" class="scan-result-row">
-              <p class="scan-result-label">{{ t('scan.originalWposition') }}</p>
-              <p :class="['scan-result-value', resultValueClass]">{{ resultOriginalPosition }}</p>
-            </div>
             <div v-if="resultOriginalOrg" class="scan-result-row">
               <p class="scan-result-label">{{ t('scan.originOrganization') }}</p>
               <p :class="['scan-result-value', resultValueClass]">{{ resultOriginalOrg }}</p>
+            </div>
+            <div v-if="resultOriginalPosition" class="scan-result-row">
+              <p class="scan-result-label">{{ t('scan.originalWposition') }}</p>
+              <p :class="['scan-result-value', resultValueClass]">{{ resultOriginalPosition }}</p>
             </div>
           </div>
         </template>

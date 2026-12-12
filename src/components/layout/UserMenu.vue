@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import Avatar from 'primevue/avatar'
 import Menu from 'primevue/menu'
 import { useConfirm } from 'primevue/useconfirm'
 import { useToast } from 'primevue/usetoast'
+import { loginRouteName } from '@/adapters/platform'
 import { useAuthStore } from '@/stores/auth'
 import { useNetworkStore } from '@/stores/network'
 import { personInitials } from '@/utils/format'
@@ -19,10 +20,11 @@ import {
 } from '@/services/repositories/offline-catalog'
 import type { MenuItem } from 'primevue/menuitem'
 
-const { compact } = defineProps<{ compact?: boolean }>()
+const { compact, phoneWeb } = defineProps<{ compact?: boolean; phoneWeb?: boolean }>()
 
 const { t } = useI18n()
 const router = useRouter()
+const route = useRoute()
 const confirm = useConfirm()
 const toast = useToast()
 const auth = useAuthStore()
@@ -45,7 +47,7 @@ const items = computed<MenuItem[]>(() => {
       command: openChangePassword,
     },
   ]
-  if (compact) {
+  if (compact || phoneWeb) {
     rows.push({
       key: 'locale',
       class: 'user-menu-item user-menu-item-locale',
@@ -85,8 +87,9 @@ async function performLogout() {
   } catch {
     // best-effort local cleanup — never block sign-out
   }
+  const nextLogin = loginRouteName(route.path, auth.session?.cycleId)
   await auth.logout()
-  await router.replace({ name: 'login' })
+  await router.replace({ name: nextLogin })
 }
 
 async function onSyncFinished() {

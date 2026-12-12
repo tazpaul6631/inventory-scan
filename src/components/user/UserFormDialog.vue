@@ -37,7 +37,7 @@ const emptyValues = {
   code: '',
   name: '',
   password: '',
-  allowWeb: true,
+  allowWeb: false,
   isActive: true,
 }
 

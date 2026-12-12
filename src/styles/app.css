@@ -842,8 +842,8 @@ body {
   flex-direction: column;
 }
 
-.page-fill > .scan-actions,
-.page-fill-panel > .scan-location-bar {
+.page-fill>.scan-actions,
+.page-fill-panel>.scan-location-bar {
   flex-shrink: 0;
 }
 
@@ -863,6 +863,7 @@ body {
 
 /* Avoid iOS zoom on focus; keep Select/filter readable on phones */
 @media (hover: none) and (pointer: coarse) {
+
   .p-select .p-select-label,
   .p-select-overlay .p-select-filter,
   .p-select-overlay .p-inputtext,
@@ -1842,6 +1843,23 @@ body {
   white-space: nowrap;
 }
 
+.asset-scan-results-page .table-wrap-fill .p-datatable-tbody>tr.p-datatable-selectable-row {
+  cursor: default;
+}
+
+.asset-scan-results-page .table-wrap-fill .p-datatable-tbody>tr.scan-row-has-image {
+  cursor: pointer;
+}
+
+.asset-scan-results-page .table-wrap-fill .p-datatable-tbody>tr.scan-row-has-image>td {
+  background: #fef3c7;
+}
+
+.asset-scan-results-page .table-wrap-fill .p-datatable-tbody>tr.scan-row-has-image:hover>td,
+.asset-scan-results-page .table-wrap-fill .p-datatable-tbody>tr.scan-row-has-image.p-datatable-row-selected>td {
+  background: #fde047;
+}
+
 .table-wrap-fill .p-datatable-table-container:has(.table-empty) {
   display: flex;
   flex-direction: column;
@@ -1884,13 +1902,17 @@ body {
   }
 
   .topbar {
-    flex-wrap: wrap;
-    align-items: flex-start;
+    flex-wrap: nowrap;
   }
 
-  .asset-scan-results-page .min-w-70 {
-    min-width: 0;
-    max-width: 100%;
+  .asset-scan-results-page .scan-result-toolbar {
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .asset-scan-results-page .scan-result-toolbar-actions {
+    justify-content: flex-end;
+    flex-shrink: 0;
   }
 
   .locale-select:not(.compact) {

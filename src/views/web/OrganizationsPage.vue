@@ -6,11 +6,13 @@ import dayjs from 'dayjs'
 import DataTable from 'primevue/datatable'
 import Column from 'primevue/column'
 import { skeletonRows } from '@/composables/useTableSkeleton'
+import { useTablePaginator } from '@/composables/useTablePaginator'
 import { queryOrganizationResult } from '@/services/api/category'
 import { readApiFailure } from '@/services/api/error'
 import type { ViewOrganization } from '@/types/api'
 
 const { t } = useI18n()
+const { pageLinks, paginatorTemplate, pageReportTemplate } = useTablePaginator()
 const toast = useToast()
 const loading = ref(false)
 const rows = ref<ViewOrganization[]>([])
@@ -69,11 +71,10 @@ onMounted(() => {
 <template>
   <div class="organizations-page page-fill gap-3 overflow-hidden" :style="{ paddingBottom: 'var(--safe-bottom)' }">
     <div class="page-fill-panel table-wrap-fill rounded-2xl border border-line bg-white p-2 shadow-panel">
-      <DataTable :value="loading ? skeletonRows : rows" :class="{ 'table-skeleton': loading }" striped-rows row-hover lazy paginator scrollable scroll-height="flex"
-        :rows="pageSize" :total-records="total" :first="page * pageSize" data-key="id"
-        paginatorTemplate="FirstPageLink PrevPageLink PageLinks NextPageLink LastPageLink RowsPerPageDropdown CurrentPageReport"
-        currentPageReportTemplate="Showing {first} to {last} of {totalRecords} entries"
-        :rowsPerPageOptions="[50, 100, 200]" @page="onPage">
+      <DataTable :value="loading ? skeletonRows : rows" :class="{ 'table-skeleton': loading }" striped-rows row-hover
+        lazy paginator scrollable scroll-height="flex" :rows="pageSize" :total-records="total" :first="page * pageSize"
+        data-key="id" :paginator-template="paginatorTemplate" :current-page-report-template="pageReportTemplate"
+        :rowsPerPageOptions="[50, 100, 200]" :page-link-size="pageLinks" @page="onPage">
         <template #empty>
           <div class="table-empty flex flex-col items-center justify-center gap-2 px-4 py-10 text-center text-muted">
             <i class="pi pi-inbox text-[1.75rem]" />
@@ -81,9 +82,9 @@ onMounted(() => {
             <p class="m-0">{{ t('organization.emptyHint') }}</p>
           </div>
         </template>
-        <Column field="code" :header="t('organization.code')" />
-        <Column field="name" :header="t('organization.name')" />
-        <Column :header="t('organization.createdAt')">
+        <Column field="code" :header="t('organization.code')" :header-style="{ 'padding': '0.5rem 0.75rem' }" />
+        <Column field="name" :header="t('organization.name')" :header-style="{ 'padding': '0.5rem 0.75rem' }" />
+        <Column :header="t('organization.createdAt')" :header-style="{ 'padding': '0.5rem 0.75rem' }">
           <template #body="{ data }">
             {{ formatDate(data.createdAt) }}
           </template>

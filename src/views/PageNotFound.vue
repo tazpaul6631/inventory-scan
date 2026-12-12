@@ -27,7 +27,7 @@ onUnmounted(() => {
 
 function goHome() {
     if (auth.isLoggedIn) {
-        void router.replace(homePathForShell())
+        void router.replace(homePathForShell(auth.session?.cycleId, auth.session?.isAdmin === true))
         return
     }
     void router.replace({ name: 'login' })

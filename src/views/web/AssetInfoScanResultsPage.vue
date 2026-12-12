@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useToast } from 'primevue/usetoast'
 import DataTable from 'primevue/datatable'
+import type { DataTableRowSelectEvent } from 'primevue/datatable'
 import Button from 'primevue/button'
 import Column from 'primevue/column'
 import Checkbox from 'primevue/checkbox'
@@ -10,12 +11,14 @@ import Drawer from 'primevue/drawer'
 import InputIcon from 'primevue/inputicon'
 import IconField from 'primevue/iconfield'
 import dayjs from 'dayjs'
+import Dialog from '@/components/ui/AppDialog.vue'
 import Select from '@/components/ui/AppSelect.vue'
 import FloatLabel from '@/components/ui/AppFloatLabel.vue'
 import DatePicker from '@/components/ui/AppDatePicker.vue'
 import InputText from '@/components/ui/AppInputText.vue'
 import Tag from '@/components/ui/AppTag.vue'
 import { skeletonRows } from '@/composables/useTableSkeleton'
+import { useTablePaginator } from '@/composables/useTablePaginator'
 import { exportAssetInfoScanResultExcel, queryAssetInfoScanResult } from '@/services/api/asset'
 import {
   getAreaList,
@@ -48,9 +51,12 @@ const settings = useSettingsStore()
 const loading = ref(false)
 const exporting = ref(false)
 const rows = ref<ViewAssetInfoScanResult[]>([])
+const selectedCustomer = ref<ViewAssetInfoScanResult | null>(null)
+const imageDialogVisible = ref(false)
 const total = ref(0)
 const page = ref(0)
 const pageSize = ref(50)
+const { pageLinks, paginatorTemplate, pageReportTemplate } = useTablePaginator()
 
 const cycleId = ref<number | null>(null)
 const factoryId = ref<number | null>(null)
@@ -494,7 +500,29 @@ function scanResultSeverity(row: ViewAssetInfoScanResult): 'danger' | 'warn' | '
   return null
 }
 
+function hasScanImage(row: ViewAssetInfoScanResult) {
+  return Boolean(row.imageUrl?.trim())
+}
+
+function scanRowClass(row: ViewAssetInfoScanResult) {
+  return hasScanImage(row) ? 'scan-row-has-image' : undefined
+}
+
+function hideScanImage() {
+  imageDialogVisible.value = false
+  selectedCustomer.value = null
+}
+
+function onScanRowSelect(event: DataTableRowSelectEvent<ViewAssetInfoScanResult>) {
+  if (!hasScanImage(event.data)) {
+    hideScanImage()
+    return
+  }
+  imageDialogVisible.value = true
+}
+
 function onPage(event: { page: number; rows: number }) {
+  hideScanImage()
   page.value = event.page
   pageSize.value = event.rows
   void load()
@@ -503,9 +531,9 @@ function onPage(event: { page: number; rows: number }) {
 
 <template>
   <div class="asset-scan-results-page page-fill gap-3 overflow-hidden" :style="{ paddingBottom: 'var(--safe-bottom)' }">
-    <div class="flex flex-wrap items-center justify-between gap-2 pt-2">
-      <div class="flex items-center gap-2">
-        <FloatLabel class="w-full min-w-70 max-w-70 flex-1">
+    <div class="scan-result-toolbar flex flex-wrap items-center justify-between gap-2 pt-2">
+      <div class="flex-1 w-full">
+        <FloatLabel class="md:w-full md:min-w-70 md:max-w-70">
           <Select input-id="scan-result-cycle" v-model="cycleId" :options="cycleOptions" option-label="label"
             option-value="value" show-clear class="w-full" :loading="loadingCycles" @before-show="loadCycleOptions"
             @update:model-value="onCycleChange" />
@@ -513,7 +541,7 @@ function onPage(event: { page: number; rows: number }) {
         </FloatLabel>
       </div>
       <template v-if="cycleId != null">
-        <div class="flex shrink-0 items-center gap-2">
+        <div class="scan-result-toolbar-actions flex shrink-0 items-center gap-2">
           <Button icon="pi pi-filter-fill" size="small" :aria-label="t('assetScanResult.filtersTitle')" outlined
             @click="filterDrawerVisible = true" />
           <Button icon="pi pi-refresh" size="small" severity="secondary" outlined
@@ -607,11 +635,12 @@ function onPage(event: { page: number; rows: number }) {
     </Drawer>
 
     <div class="page-fill-panel table-wrap-fill rounded-2xl border border-line bg-white p-2 shadow-panel">
-      <DataTable :value="loading ? skeletonRows : rows" :class="{ 'table-skeleton': loading }" striped-rows row-hover
-        lazy paginator scrollable scroll-height="flex" :rows="pageSize" :total-records="total" :first="page * pageSize"
-        paginatorTemplate="FirstPageLink PrevPageLink PageLinks NextPageLink LastPageLink RowsPerPageDropdown CurrentPageReport"
-        currentPageReportTemplate="Showing {first} to {last} of {totalRecords} entries"
-        :rowsPerPageOptions="[50, 100, 200]" @page="onPage">
+      <DataTable :value="loading ? skeletonRows : rows" :class="{ 'table-skeleton': loading }" lazy paginator scrollable
+        scroll-height="flex" :rows="pageSize" :total-records="total" :first="page * pageSize"
+        :paginator-template="paginatorTemplate" :current-page-report-template="pageReportTemplate"
+        :rowsPerPageOptions="[50, 100, 200]" :page-link-size="pageLinks" dataKey="id" :row-class="scanRowClass"
+        v-model:selection="selectedCustomer" :selection-mode="loading ? undefined : 'single'"
+        @row-select="onScanRowSelect" @row-unselect="hideScanImage" @page="onPage">
         <template #empty>
           <div class="table-empty flex flex-col items-center justify-center gap-2 px-4 py-10 text-center text-muted">
             <i class="pi pi-inbox text-[1.75rem]" />
@@ -625,42 +654,50 @@ function onPage(event: { page: number; rows: number }) {
             </template>
           </div>
         </template>
-        <Column field="vatNo" :header="t('assetScanResult.vatNo')" />
-        <Column field="materialCode" :header="t('assetScanResult.materialCode')" />
-        <Column field="materialName" :header="t('assetScanResult.materialName')" />
-        <Column field="materialEnName" :header="t('assetScanResult.materialEnName')" />
+        <Column field="vatNo" :header="t('assetScanResult.vatNo')" :header-style="{ 'padding': '0.5rem 0.75rem' }" />
+        <Column field="materialCode" :header="t('assetScanResult.materialCode')"
+          :header-style="{ 'padding': '0.5rem 0.75rem' }" />
+        <Column field="materialName" :header="t('assetScanResult.materialName')"
+          :header-style="{ 'padding': '0.5rem 0.75rem' }" />
+        <Column field="materialEnName" :header="t('assetScanResult.materialEnName')"
+          :header-style="{ 'padding': '0.5rem 0.75rem' }" />
         <Column field="responsibleUnit" :header="t('assetScanResult.responsibleUnit')"
           header-class="!max-w-30 !whitespace-normal" />
-        <Column field="orderCode" :header="t('assetScanResult.orderCode')" />
+        <Column field="orderCode" :header="t('assetScanResult.orderCode')"
+          :header-style="{ 'padding': '0.5rem 0.75rem' }" />
         <Column field="materialUnitNo" :header="t('assetScanResult.materialUnitNo')" />
-        <Column field="count" :header="t('assetScanResult.count')" />
+        <Column field="count" :header="t('assetScanResult.count')" :header-style="{ 'padding': '0.5rem 0.75rem' }" />
         <Column field="warehouseName" :header="t('assetScanResult.warehouseName')" />
-        <Column field="wPosition" :header="t('assetScanResult.wPosition')" />
+        <Column field="wPosition" :header="t('assetScanResult.wPosition')"
+          :header-style="{ 'padding': '0.5rem 0.75rem' }" />
         <Column field="scanOrg" :header="t('assetScanResult.scanOrg')">
           <template #body="{ data }">
             <span v-if="!loading">{{ data.scanOrg || '—' }}</span>
           </template>
         </Column>
-        <Column field="scanWPosition" :header="t('assetScanResult.scanWPosition')">
+        <Column field="scanWPosition" :header="t('assetScanResult.scanWPosition')"
+          :header-style="{ 'padding': '0.5rem 0.75rem' }">
           <template #body="{ data }">
             <span v-if="!loading">{{ data.scanWPosition || '—' }}</span>
           </template>
         </Column>
-        <Column field="scanResult" :header="t('assetScanResult.scanResult')">
+        <Column field="scanResult" :header="t('assetScanResult.scanResult')"
+          :header-style="{ 'padding': '0.5rem 0.75rem' }">
           <template #body="{ data }">
             <Tag v-if="!loading && scanResultSeverity(data)" :value="data.scanResult"
-              :severity="scanResultSeverity(data)" />
+              :severity="scanResultSeverity(data)" style="border: 2px solid white" rounded />
             <span v-else-if="!loading">{{ data.scanResult || '—' }}</span>
           </template>
         </Column>
         <Column field="scanCount" :header="t('assetScanResult.scanCount')"
-          header-class="!max-w-30 !whitespace-normal" />
-        <Column field="scanName" :header="t('assetScanResult.scanName')">
+          :header-style="{ 'padding': '0.5rem 0.75rem' }" header-class="!max-w-30 !whitespace-normal" />
+        <Column field="scanName" :header="t('assetScanResult.scanName')"
+          :header-style="{ 'padding': '0.5rem 0.75rem' }">
           <template #body="{ data }">
             <span v-if="!loading">{{ data.scanName || '—' }}</span>
           </template>
         </Column>
-        <Column field="scanAt" :header="t('assetScanResult.scanAt')">
+        <Column field="scanAt" :header="t('assetScanResult.scanAt')" :header-style="{ 'padding': '0.5rem 0.75rem' }">
           <template #body="{ data }">
             <span v-if="!loading && !data.scanAt">—</span>
             <div v-else class="flex flex-col whitespace-nowrap leading-tight">
@@ -670,6 +707,13 @@ function onPage(event: { page: number; rows: number }) {
           </template>
         </Column>
       </DataTable>
+      <Dialog v-model:visible="imageDialogVisible" dismissable-mask :show-header="false"
+        :style="{ width: 'min(24rem, 92vw)' }" @hide="hideScanImage">
+        <div class="flex items-center justify-center pt-5">
+          <img v-if="selectedCustomer?.imageUrl" :src="selectedCustomer.imageUrl" alt=""
+            class="block max-h-[70vh] max-w-full object-contain" />
+        </div>
+      </Dialog>
     </div>
   </div>
 </template>

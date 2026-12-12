@@ -37,6 +37,8 @@ const en = {
     yes: 'Yes',
     no: 'No',
     actions: 'Actions',
+    pageReport: '{first} - {last} / {totalRecords}',
+    pageReportFull: 'Showing {first} to {last} of {totalRecords} entries',
   },
   auth: {
     login: 'Sign in',
@@ -278,6 +280,7 @@ const en = {
     currentLocationGroup: 'Current position (wrong)',
     originLocationGroup: 'Position (correct)',
     currentWarehouse: 'Warehouse',
+    currentOrderCode: 'Organization',
     currentWposition: 'Position',
     originalWposition: 'Position',
     originFactory: 'Factory',

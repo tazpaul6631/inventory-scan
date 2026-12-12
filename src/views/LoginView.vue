@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useToast } from 'primevue/usetoast'
@@ -15,7 +15,7 @@ import Password from '@/components/ui/AppPassword.vue'
 import { createLoginSchema } from '@/schemas/login'
 import { useSettingsStore } from '@/stores/settings'
 import LocaleSelect from '@/components/layout/LocaleSelect.vue'
-import { detectDeviceShell, homePathForShell, isNative, type DeviceShell } from '@/adapters/platform'
+import { homePathForShell, isNative } from '@/adapters/platform'
 import { useAuthStore } from '@/stores/auth'
 import {
   cancelLiveScan,
@@ -27,8 +27,10 @@ import type { ScanResult } from '@/types'
 import { getFactoryList, queryCycleResult } from '@/services/api/category'
 import { readApiFailure } from '@/services/api/error'
 import {
+  getStoredOfflineCycle,
   replaceCycles,
   replaceFactories,
+  setOfflineCycleDownloadComplete,
 } from '@/services/repositories/offline-catalog'
 import { useOfflineDownload } from '@/composables/useOfflineDownload'
 import OfflineDownloadDialog from '@/components/offline/OfflineDownloadDialog.vue'
@@ -44,15 +46,10 @@ const { runOfflineDownload, busy: offlineDownloading } = useOfflineDownload()
 const submitting = ref(false)
 const scanning = ref(false)
 const credentialError = ref('')
-const shell = ref<DeviceShell>(detectDeviceShell())
-const isMobileLogin = computed(() => shell.value === 'mobile')
+const isMobileLogin = computed(() => route.name === 'login-mobile')
+const shell = computed(() => (isMobileLogin.value ? 'mobile' : 'web'))
 const factoryRows = ref<ViewFactory[]>([])
 const latestCycle = ref<ViewCycle | null>(null)
-
-function refreshShell() {
-  shell.value = detectDeviceShell()
-}
-
 const liveScanOpen = ref(false)
 const LIVE_SCAN_ELEMENT_ID = 'login-live-reader'
 
@@ -71,13 +68,7 @@ async function scanWithLiveFallback(): Promise<ScanResult> {
   }
 }
 
-onMounted(() => {
-  refreshShell()
-  window.addEventListener('resize', refreshShell)
-})
-
 onUnmounted(() => {
-  window.removeEventListener('resize', refreshShell)
   void closeLiveScanOverlay()
 })
 
@@ -187,9 +178,13 @@ const canSubmit = computed(() => {
 
 function redirectAfterLogin() {
   const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
-  return redirect.startsWith('/') && !redirect.startsWith('/login')
-    ? redirect
-    : homePathForShell()
+  const home = isMobileLogin.value
+    ? '/app/mobile/scan'
+    : homePathForShell(null, auth.session?.isAdmin === true)
+  if (!redirect.startsWith('/') || redirect.startsWith('/login')) return home
+  if (isMobileLogin.value && !redirect.startsWith('/app/mobile')) return home
+  if (!isMobileLogin.value && !redirect.startsWith('/web')) return home
+  return redirect
 }
 
 async function persistLoginCatalog() {
@@ -202,6 +197,9 @@ async function persistLoginCatalog() {
 }
 
 async function onOfflineDownloadFinished() {
+  if (cycleId.value != null) {
+    await setOfflineCycleDownloadComplete(cycleId.value)
+  }
   await auth.markOfflineCatalogReady()
   toast.add({
     severity: 'success',
@@ -224,6 +222,22 @@ async function continueAfterAuthSuccess(factoryValue: string, cycleValue: string
   const selectedFactory = factoryOptions.value.find((item) => item.value === factoryValue)
   const selectedFactoryId = selectedFactory?.id
   const selectedCycleId = cycleId.value
+  if (selectedFactoryId == null || selectedCycleId == null) {
+    credentialError.value = t('offlineDownload.missingContext')
+    return
+  }
+
+  let stored: Awaited<ReturnType<typeof getStoredOfflineCycle>>
+  try {
+    stored = await getStoredOfflineCycle()
+  } catch (err) {
+    credentialError.value = readApiFailure(err) || t('offlineDownload.error')
+    return
+  }
+
+  const storedId = stored.id
+  const reuseLocal = storedId != null && stored.downloadComplete && selectedCycleId === storedId
+
   await auth.setLoginSelection(
     factoryValue,
     cycleValue,
@@ -238,8 +252,10 @@ async function continueAfterAuthSuccess(factoryValue: string, cycleValue: string
     credentialError.value = readApiFailure(err) || t('offlineDownload.error')
     return
   }
-  if (selectedFactoryId == null || selectedCycleId == null) {
-    credentialError.value = t('offlineDownload.missingContext')
+  if (reuseLocal) {
+    await setOfflineCycleDownloadComplete(selectedCycleId)
+    await auth.markOfflineCatalogReady()
+    await router.replace(redirectAfterLogin())
     return
   }
   await runOfflineDownload({ factoryId: selectedFactoryId, cycleId: selectedCycleId })

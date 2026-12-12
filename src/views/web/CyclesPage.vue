@@ -6,6 +6,7 @@ import dayjs from 'dayjs'
 import DataTable from 'primevue/datatable'
 import Column from 'primevue/column'
 import { skeletonRows } from '@/composables/useTableSkeleton'
+import { useTablePaginator } from '@/composables/useTablePaginator'
 import Button from '@/components/ui/AppButton.vue'
 import CycleFormDialog from '@/components/cycle/CycleFormDialog.vue'
 import CycleViewDialog from '@/components/cycle/CycleViewDialog.vue'
@@ -19,6 +20,7 @@ import type { CycleFormMode } from '@/schemas/cycle'
 import type { ViewCycle } from '@/types/api'
 
 const { t } = useI18n()
+const { pageLinks, paginatorTemplate, pageReportTemplate } = useTablePaginator()
 const toast = useToast()
 const auth = useAuthStore()
 const { runPipeline } = useWebCategorySync()
@@ -153,10 +155,8 @@ onMounted(() => {
     <div class="page-fill-panel table-wrap-fill rounded-2xl border border-line bg-white p-2 shadow-panel">
       <DataTable :value="loading ? skeletonRows : rows" :class="{ 'table-skeleton': loading }" striped-rows row-hover
         lazy paginator scrollable scroll-height="flex" :rows="pageSize" :total-records="total" :first="page * pageSize"
-        data-key="id"
-        paginatorTemplate="FirstPageLink PrevPageLink PageLinks NextPageLink LastPageLink RowsPerPageDropdown CurrentPageReport"
-        currentPageReportTemplate="Showing {first} to {last} of {totalRecords} entries"
-        :rowsPerPageOptions="[50, 100, 200]" @page="onPage">
+        data-key="id" :paginator-template="paginatorTemplate" :current-page-report-template="pageReportTemplate"
+        :rowsPerPageOptions="[50, 100, 200]" :page-link-size="pageLinks" @page="onPage">
         <template #empty>
           <div class="table-empty flex flex-col items-center justify-center gap-2 px-4 py-10 text-center text-muted">
             <i class="pi pi-inbox text-[1.75rem]" />
@@ -164,24 +164,24 @@ onMounted(() => {
             <p class="m-0">{{ t('cycle.emptyHint') }}</p>
           </div>
         </template>
-        <Column field="code" :header="t('cycle.code')" />
-        <Column :header="t('cycle.scanDate')">
+        <Column field="code" :header="t('cycle.code')" :header-style="{ 'padding': '0.5rem 0.75rem' }" />
+        <Column :header="t('cycle.scanDate')" :header-style="{ 'padding': '0.5rem 0.75rem' }">
           <template #body="{ data }">
             {{ formatDate(data.scanDate) }}
           </template>
         </Column>
-        <Column field="description" :header="t('cycle.description')" />
-        <Column :header="t('cycle.createdAt')">
+        <Column field="description" :header="t('cycle.description')" :header-style="{ 'padding': '0.5rem 0.75rem' }" />
+        <Column :header="t('cycle.createdAt')" :header-style="{ 'padding': '0.5rem 0.75rem' }">
           <template #body="{ data }">
             {{ formatDate(data.createdAt) }}
           </template>
         </Column>
-        <Column :header="t('cycle.updatedAt')">
+        <Column :header="t('cycle.updatedAt')" :header-style="{ 'padding': '0.5rem 0.75rem' }">
           <template #body="{ data }">
             {{ formatDate(data.updatedAt) }}
           </template>
         </Column>
-        <Column :header="t('common.actions')">
+        <Column :header="t('common.actions')" :header-style="{ 'padding': '0.5rem 0.75rem' }">
           <template #body="{ data }">
             <div v-if="!loading" class="flex flex-nowrap items-center gap-1">
               <Button icon="pi pi-eye" size="small" :raised="false" text rounded severity="secondary"
