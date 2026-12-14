@@ -777,8 +777,8 @@ export async function lookupOfflineAssetScansByVatNo(
             material_name, count, cycle_id, scan_result, scan_at, scan_by,
             is_complete, is_success, is_warning, is_error, local_scan_status, local_scan_qty, responsible_unit
      FROM offline_asset_scans
-     WHERE cycle_id = ? AND TRIM(vat_no) = ? COLLATE NOCASE
-     ORDER BY vat_no COLLATE NOCASE`,
+     WHERE cycle_id = ? AND UPPER(TRIM(vat_no)) = ?
+     ORDER BY factory_id, warehouse_id, w_position COLLATE NOCASE, order_code COLLATE NOCASE`,
     [cycleId, code],
   )
   return rows.map((row) => mapAssetScanRow(row, cycleId))

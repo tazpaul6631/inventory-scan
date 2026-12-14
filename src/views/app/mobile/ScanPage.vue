@@ -584,9 +584,8 @@ type ResultWrongOption = { label: string; value: string; row: ScanTableRow }
 const resultWrongOptions = ref<ResultWrongOption[]>([])
 const resultWrongPickId = ref<string | null>(null)
 const loadingWrongOptions = ref(false)
-/** Normalized vatNo for the open result dialog. Options load on select open. */
+/** Normalized vatNo for the open result dialog. Options reload on each select open. */
 const resultLookupVat = ref('')
-const wrongOptionsLoaded = ref(false)
 /** Same-factory wrong location: select first, no Dup/Wrong color until pick. */
 const resultAwaitingPositionPick = ref(false)
 /** Opened via needsPositionPick flow (Select stays after branching to Dup/Wrong). */
@@ -2064,13 +2063,12 @@ function clearResultOriginFields() {
 async function wrongOptionLabel(row: ScanTableRow) {
   const factoryId = row.factoryId ?? row.asset?.factoryId
   const fromAsset = row.asset?.tenantId?.trim() || ''
-  const orderCode = row.orderCode?.trim() || row.asset?.orderCode?.trim() || ''
-  const tenantId =
-    fromAsset ||
-    (factoryId != null ? ((await getOfflineFactoryTenantId(factoryId))?.trim() ?? '') : '')
+  const fromFactory =
+    factoryId != null ? (await getOfflineFactoryTenantId(factoryId))?.trim() || '' : ''
+  const tenantId = fromAsset || fromFactory
   const unit = (row.asset?.responsibleUnit ?? '').trim()
-  const tenantLabel = tenantId ? tenantId.charAt(0).toUpperCase() + tenantId.slice(1) : ''
-  return [tenantLabel, unit].filter(Boolean).join(' ') + ' - ' + orderCode
+  const orderCode = row.orderCode?.trim() || row.asset?.orderCode?.trim() || ''
+  return [tenantId, unit].filter(Boolean).join(' ') + ' - ' + `(${t('scan.bP')}: ${orderCode})`
 }
 
 const currentWarehouseLabel = computed(() => optionLabel(warehouseOptions.value, warehouse.value))
@@ -2111,21 +2109,15 @@ async function fillResultDetailsFromRow(status: ResultStatus, row: ScanTableRow)
   resultOriginalOrg.value = row.orderCode || row.asset?.orderCode?.trim() || ''
 }
 
-async function loadWrongPositionOptions(vatNo: string, opts?: { sameFactoryOnly?: boolean }) {
-  resultWrongOptions.value = []
-  resultWrongPickId.value = null
+async function loadWrongPositionOptions(vatNo: string) {
   const cycleId = session.value?.cycleId
   if (cycleId === undefined) return
   loadingWrongOptions.value = true
   try {
     const items = await lookupOfflineAssetScansByVatNo(cycleId, vatNo)
-    let rows = items
+    const rows = items
       .map(mapOfflineItem)
       .filter((row): row is ScanTableRow & { id: string } => Boolean(row.id))
-    if (opts?.sameFactoryOnly) {
-      const sessionFactoryId = session.value?.factoryId
-      rows = rows.filter((row) => rowFactoryId(row) === sessionFactoryId)
-    }
     resultWrongOptions.value = await Promise.all(
       rows.map(async (row) => ({
         label: await wrongOptionLabel(row),
@@ -2140,12 +2132,11 @@ async function loadWrongPositionOptions(vatNo: string, opts?: { sameFactoryOnly?
   }
 }
 
-/** First open of this dialog's select. Later opens reuse the loaded rows. */
+/** Each open reads every SQLite row for this vatNo in the cycle. */
 async function onWrongPositionBeforeShow() {
-  if (wrongOptionsLoaded.value || loadingWrongOptions.value) return
+  if (loadingWrongOptions.value) return
   const vatNo = resultLookupVat.value
   if (!vatNo) return
-  wrongOptionsLoaded.value = true
   await loadWrongPositionOptions(vatNo)
 }
 
@@ -2209,7 +2200,6 @@ async function openResult(
 ) {
   const lookupVat = normalizeVatNo(opts?.vatNo || row.sticker)
   resultLookupVat.value = lookupVat
-  wrongOptionsLoaded.value = false
   resultSticker.value = row.sticker
   resultWrongPickId.value = null
   resultWrongOptions.value = []

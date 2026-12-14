@@ -56,7 +56,7 @@ const imageDialogVisible = ref(false)
 const total = ref(0)
 const page = ref(0)
 const pageSize = ref(50)
-const { pageLinks, paginatorTemplate, pageReportTemplate } = useTablePaginator()
+const { narrow, pageLinks, paginatorTemplate, pageReportTemplate } = useTablePaginator()
 
 const cycleId = ref<number | null>(null)
 const factoryId = ref<number | null>(null)
@@ -697,7 +697,8 @@ function onPage(event: { page: number; rows: number }) {
             <span v-if="!loading">{{ data.scanName || '—' }}</span>
           </template>
         </Column>
-        <Column field="scanAt" :header="t('assetScanResult.scanAt')" :header-style="{ 'padding': '0.5rem 0.75rem' }">
+        <Column field="scanAt" :header="t('assetScanResult.scanAt')" :header-style="{ 'padding': '0.5rem 0.75rem' }"
+          alignFrozen="right" :frozen="!narrow">
           <template #body="{ data }">
             <span v-if="!loading && !data.scanAt">—</span>
             <div v-else class="flex flex-col whitespace-nowrap leading-tight">

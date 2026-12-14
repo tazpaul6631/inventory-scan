@@ -285,7 +285,7 @@ const vi: MessageSchema = {
     currentOrderCode: 'Bộ phận',
     currentWposition: 'Vị trí',
     originalWposition: 'Vị trí',
-    originFactory: 'Factory',
+    originFactory: 'Công ty',
     originWarehouse: 'Kho',
     originOrganization: 'Bộ phận',
     checkQR: 'Quét QR',
@@ -322,6 +322,7 @@ const vi: MessageSchema = {
     time: 'Thời gian',
     emptyTitle: 'Chưa có lượt quét',
     emptyHint: 'Quét mã để thấy trong lịch sử.',
+    bP: 'BP',
   },
   settings: {
     locale: 'Ngôn ngữ',

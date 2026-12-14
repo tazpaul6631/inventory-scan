@@ -28,5 +28,5 @@ export function useTablePaginator() {
   onMounted(() => window.addEventListener('resize', refreshPageLinks))
   onUnmounted(() => window.removeEventListener('resize', refreshPageLinks))
 
-  return { pageLinks, paginatorTemplate: PAGINATOR_TEMPLATE, pageReportTemplate }
+  return { narrow, pageLinks, paginatorTemplate: PAGINATOR_TEMPLATE, pageReportTemplate }
 }
