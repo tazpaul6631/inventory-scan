@@ -1,5 +1,4 @@
 import { query, run } from '@/storage/database'
-import { appendScanLiveLog } from '@/services/scan-live-log'
 import type { ScanDirection, ScanKind, ScanLog } from '@/types'
 import { createId, now } from '@/utils/id'
 
@@ -41,7 +40,6 @@ export async function addScanLog(input: {
     `INSERT INTO scan_logs (id, kind, value, format, direction, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
     [item.id, item.kind, item.value, item.format, item.direction, item.createdAt],
   )
-  void appendScanLiveLog(item)
   return item
 }
 

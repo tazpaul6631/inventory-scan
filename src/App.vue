@@ -13,9 +13,8 @@ import { initDatabase } from '@/storage/database'
 import { useNetworkStore } from '@/stores/network'
 import { useSettingsStore } from '@/stores/settings'
 import { useAuthStore } from '@/stores/auth'
-import { createBackup, watchAppPause } from '@/services/backup'
 import { applyLocale, normalizeLocale } from '@/i18n'
-import { homePathForShell, isNative, loginRouteName, pathMatchesShell } from '@/adapters/platform'
+import { homePathForShell, loginRouteName, pathMatchesShell } from '@/adapters/platform'
 
 const { t } = useI18n()
 const toast = useToast()
@@ -25,7 +24,6 @@ const auth = useAuthStore()
 const { unauthorized, countdown } = storeToRefs(auth)
 const ready = ref(false)
 const error = ref('')
-let backupTimer: ReturnType<typeof setInterval> | null = null
 let redirectTimer: ReturnType<typeof setInterval> | null = null
 
 /** Hash history keeps pathname at "/", so the page the user was on lives in the hash. */
@@ -93,17 +91,6 @@ onMounted(async () => {
     } else {
       await router.replace(intendedFull)
     }
-    if (isNative()) {
-      watchAppPause(() => {
-        void createBackup().catch(() => undefined)
-      })
-      const minutes = settings.current.autoBackupMinutes
-      if (minutes > 0) {
-        backupTimer = setInterval(() => {
-          void createBackup().catch(() => undefined)
-        }, minutes * 60 * 1000)
-      }
-    }
     ready.value = true
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
@@ -112,7 +99,6 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
-  if (backupTimer) clearInterval(backupTimer)
   stopRedirectTimer()
 })
 </script>

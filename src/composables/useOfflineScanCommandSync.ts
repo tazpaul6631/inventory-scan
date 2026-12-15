@@ -2,7 +2,6 @@ import { computed, reactive, ref } from 'vue'
 import { syncAiScanResultsBatch, syncScanFailLogsBatch } from '@/services/api/asset'
 import { readApiFailure } from '@/services/api/error'
 import { reconcilePendingScanCommandBeforeSync } from '@/services/offline/reconcilePendingScanBeforeSync'
-import { refreshOfflineAssetScansByVatNo } from '@/services/offline/refreshAssetScansByVatNo'
 import {
   countPendingScanCommands,
   countPendingScanFailLogs,
@@ -139,7 +138,6 @@ export function useOfflineScanCommandSync() {
       const toUpload: Array<{
         id: string
         payload: (typeof items)[0]['payload']
-        vatNo: string
       }> = []
 
       for (const item of items) {
@@ -147,7 +145,6 @@ export function useOfflineScanCommandSync() {
         toUpload.push({
           id: item.id,
           payload: result.payload,
-          vatNo: result.payload.vatNo?.trim() || item.payload.vatNo?.trim() || '',
         })
       }
 
@@ -176,18 +173,6 @@ export function useOfflineScanCommandSync() {
 
       step.done = toUpload.length
       step.state = 'done'
-
-      // Align SQLite for vatNos we uploaded.
-      const vatNos = [...new Set(toUpload.map((row) => row.vatNo).filter(Boolean))]
-      const refreshCycleId =
-        cycleId ?? items.find((item) => item.payload.cycleId != null)?.payload.cycleId
-      if (refreshCycleId != null) {
-        for (const vatNo of vatNos) {
-          await refreshOfflineAssetScansByVatNo(refreshCycleId, vatNo, {
-            takeServerLocal: true,
-          })
-        }
-      }
     } catch (err) {
       if (step.state !== 'error') {
         const message = readApiFailure(err) || 'batch sync failed'

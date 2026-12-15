@@ -322,7 +322,7 @@ const vi: MessageSchema = {
     time: 'Thời gian',
     emptyTitle: 'Chưa có lượt quét',
     emptyHint: 'Quét mã để thấy trong lịch sử.',
-    bP: 'BP',
+    bP: 'VT',
   },
   settings: {
     locale: 'Ngôn ngữ',

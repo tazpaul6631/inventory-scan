@@ -129,8 +129,8 @@ function onClose() {
         <div class="mb-1.5 flex items-center justify-between gap-2 text-sm">
           <span class="font-medium text-sm text-ink font-bold">{{ item.label }}</span>
           <span class="tabular-nums" :class="item.state === 'error' ? 'text-red-600' : 'text-muted'">
-            {{ item.state === 'done' ? t('syncProgress.done') : item.state === 'loading' ? item.detail : item.state ===
-              'error' ? item.error : t('syncProgress.running') }}
+            {{ item.state === 'done' ? t('syncProgress.done') : item.state === 'loading' ? item.detail :
+              t('syncProgress.running') }}
           </span>
         </div>
         <ProgressBar :mode="item.state === 'loading' ? 'indeterminate' : 'determinate'" :value="item.percent"

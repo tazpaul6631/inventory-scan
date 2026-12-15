@@ -7,6 +7,9 @@ import { isNetworkFailure } from '@/services/api/error'
 import { notifyApiReachable, notifyApiUnreachable } from '@/composables/usePositionHub'
 import { trError } from '@/i18n'
 
+/** Same fixed requestKey as security-app. Sent with requestBy after login. */
+const REQUEST_BY_KEY = 'key_666ttp10tyuio72612aqzvntnmyt1r2y9y3tre78'
+
 export const http = axios.create({
   timeout: 1500000,
 })
@@ -23,6 +26,11 @@ http.interceptors.request.use((config) => {
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
   }
+  // const requestBy = auth.session?.userId?.trim() ?? ''
+  // if (requestBy) {
+  //   config.headers.requestBy = requestBy
+  //   config.headers.requestKey = REQUEST_BY_KEY
+  // }
   return config
 })
 

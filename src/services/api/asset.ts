@@ -42,15 +42,6 @@ export async function exportAssetInfoScanResultExcel(params?: AssetQueryResultRe
   return data
 }
 
-/** Offline base dump for a cycle (paginated; can be 70k+). */
-export async function baseQueryAssetInfoScanViewResult(params?: AssetQueryResultRequest) {
-  const { data } = await http.post<ApiResponse<AssetInfoScanResultQueryResult>>(
-    '/asset/aisrvc/basequeryresult',
-    params ?? {},
-  )
-  return data
-}
-
 /** Drop null / undefined / empty-string so BE only sees selected filters. */
 function omitEmptyAssetQuery(params: AssetQueryResultRequest): Record<string, unknown> {
   const out: Record<string, unknown> = {}
@@ -63,7 +54,7 @@ function omitEmptyAssetQuery(params: AssetQueryResultRequest): Record<string, un
 
 /**
  * Filtered base list for Apply (org and/or position).
- * Paginated like basequeryresult; omit empty filter fields in the body.
+ * Paginated; omit empty filter fields in the body.
  */
 export async function getAssetInfoScanBaseList(params?: AssetQueryResultRequest) {
   const { data } = await http.post<ApiResponse<AssetInfoScanResultQueryResult>>(

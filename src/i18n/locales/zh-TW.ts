@@ -320,7 +320,7 @@ const zhTW: MessageSchema = {
     time: '時間',
     emptyTitle: '尚無掃描紀錄',
     emptyHint: '掃描代碼後就會顯示在這裡。',
-    bP: '部',
+    bP: '職',
   },
   settings: {
     locale: '語言',

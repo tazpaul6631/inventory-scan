@@ -320,7 +320,7 @@ const en = {
     time: 'Time',
     emptyTitle: 'No scans yet',
     emptyHint: 'Scan a code to see it in history.',
-    bP: 'Dept',
+    bP: 'Pos',
   },
   settings: {
     locale: 'Language',
