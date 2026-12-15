@@ -363,7 +363,6 @@ async function applyReceiveAssetScanBuffered(payload: ReceiveAssetScanPayload): 
   // 1) UI first so weak phones show progress even if SQLite is busy.
   if (matches.length) {
     applyReceiveScanUi(matches, status, count)
-    void refreshAssetCounts().catch(() => undefined)
   }
 
   // 2) Persist SQLite after (serial via withTransaction queue).
@@ -390,6 +389,7 @@ async function applyReceiveAssetScanBuffered(payload: ReceiveAssetScanPayload): 
     const scanBy = session.value?.userId?.trim() || null
     await updateOfflineAssetScanProgress(ids, status, count, { scanBy })
     invalidateScanProgressCache()
+    await refreshAssetCounts().catch(() => undefined)
     if (locationDialogOpen.value && draftWarehouse.value) {
       void loadLocationFilters(draftWarehouse.value)
     }
