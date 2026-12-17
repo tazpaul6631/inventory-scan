@@ -39,15 +39,15 @@ const displayCode = computed(() => auth.session?.code?.trim() || auth.session?.e
 const initials = computed(() => personInitials(displayName.value))
 
 const items = computed<MenuItem[]>(() => {
-  const rows: MenuItem[] = [
-    {
+  const rows: MenuItem[] = []
+  if (!compact && !phoneWeb) {
+    rows.push({
       label: t('auth.changePassword'),
       icon: 'pi pi-key',
       class: 'user-menu-item user-menu-item-change-password',
       command: openChangePassword,
-    },
-  ]
-  if (compact || phoneWeb) {
+    })
+  } else {
     rows.push({
       key: 'locale',
       class: 'user-menu-item user-menu-item-locale',

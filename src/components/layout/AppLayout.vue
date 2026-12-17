@@ -141,6 +141,7 @@ const navGroups = computed(() => {
         { to: '/web/asset-info', icon: 'pi pi-database', label: t('nav.assetInfo') },
         { to: '/web/organizations', icon: 'pi pi-sitemap', label: t('nav.organizations') },
         { to: '/web/asset-scan-results', icon: 'pi pi-check-square', label: t('nav.assetScanResults') },
+        { to: '/web/asset-scan-fail-log-view', icon: 'pi pi-exclamation-circle', label: t('nav.assetScanFailLog') },
       ],
     },
   ]

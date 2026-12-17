@@ -166,10 +166,14 @@ function onClose() {
       <li v-for="item in list" :key="item.key">
         <div class="mb-1.5 flex items-center justify-between gap-2 text-sm">
           <span class="font-medium text-sm text-ink font-bold">{{ item.label }}</span>
-          <span class="tabular-nums text-right" :class="item.state === 'error' ? 'text-red-600' : 'text-muted'">
+          <span class="tabular-nums text-right" :class="item.state === 'error'
+              ? 'text-red-600'
+              : item.state === 'done'
+                ? 'text-green-600'
+                : 'text-muted'">
             {{
               item.state === 'done'
-                ? t('offlineDownload.done')
+                ? item.detail
                 : item.state === 'loading'
                   ? item.detail
                   : item.state === 'error'

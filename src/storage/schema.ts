@@ -73,7 +73,8 @@ export const SCHEMA_STATEMENTS = [
     created_by TEXT,
     updated_at TEXT,
     updated_by TEXT,
-    download_complete INTEGER NOT NULL DEFAULT 0
+    download_complete INTEGER NOT NULL DEFAULT 0,
+    factory_id INTEGER
   )`,
   `CREATE TABLE IF NOT EXISTS offline_warehouses (
     id INTEGER PRIMARY KEY,

@@ -131,52 +131,54 @@ function beginStep(key: OfflineDownloadKey) {
   return item
 }
 
-function finishStep(key: OfflineDownloadKey) {
+function finishStep(key: OfflineDownloadKey, count: number) {
   const item = items[key]
   item.percent = 100
   item.state = 'done'
-  item.detail = i18n.global.t('offlineDownload.done')
+  item.detail = i18n.global.t('offlineDownload.downloadedCount', { count })
 }
 
-async function downloadWarehouses() {
+async function downloadWarehouses(factoryId: number) {
   const item = beginStep('warehouses')
-  const collected: Parameters<typeof replaceWarehouses>[0] = []
-  await fetchAllPages((page, pageSize) => baseQueryWarehouseResult({ page, pageSize }), {
-    pageSize: CATALOG_PAGE_SIZE,
-    onPage: async (rows, progress) => {
-      collected.push(...rows)
-      item.percent = percentFromProgress(
-        progress.downloaded,
-        progress.totalCount,
-        progress.page,
-        progress.totalPage,
-      )
-      item.detail = formatProgress(
-        progress.downloaded,
-        progress.totalCount,
-        progress.page,
-        progress.totalPage,
-      )
+  const collected: Parameters<typeof replaceWarehouses>[1] = []
+  await fetchAllPages(
+    (page, pageSize) => baseQueryWarehouseResult({ factoryId, page, pageSize }),
+    {
+      pageSize: CATALOG_PAGE_SIZE,
+      onPage: async (rows, progress) => {
+        collected.push(...rows)
+        item.percent = percentFromProgress(
+          progress.downloaded,
+          progress.totalCount,
+          progress.page,
+          progress.totalPage,
+        )
+        item.detail = formatProgress(
+          progress.downloaded,
+          progress.totalCount,
+          progress.page,
+          progress.totalPage,
+        )
+      },
     },
-  })
-  await replaceWarehouses(collected)
-  finishStep('warehouses')
+  )
+  await replaceWarehouses(factoryId, collected)
+  finishStep('warehouses', collected.length)
 }
 
-async function downloadPositions() {
+async function downloadPositions(factoryId: number) {
   const item = beginStep('positions')
   item.percent = 10
   item.detail = ''
-  const res = await getAreaList()
+  const res = await getAreaList({ factoryId })
   if (res.success === false) {
     throw new Error(res.message?.trim() || i18n.global.t('offlineDownload.error'))
   }
   const rows = (res.data ?? []).filter((row) => Number(row.realityCount) > 0)
   item.percent = 70
   item.detail = formatProgress(rows.length, rows.length, 1, 1)
-  await replacePositions(rows)
-  item.percent = 100
-  finishStep('positions')
+  await replacePositions(factoryId, rows)
+  finishStep('positions', rows.length)
 }
 
 async function downloadOrganizations(factoryId: number) {
@@ -204,7 +206,7 @@ async function downloadOrganizations(factoryId: number) {
     },
   )
   await replaceOrganizations(factoryId, collected)
-  finishStep('organizations')
+  finishStep('organizations', collected.length)
 }
 
 function parseBaseListRows(data: unknown): ViewAssetInfoScanResult[] {
@@ -215,7 +217,7 @@ function parseBaseListRows(data: unknown): ViewAssetInfoScanResult[] {
   return []
 }
 
-async function downloadAssetScans(cycleId: number) {
+async function downloadAssetScans(cycleId: number, factoryId: number) {
   const item = beginStep('assetScans')
   // Short per-call SQLite txns (clear + each position). Do not wrap HTTP in
   // one long withTransaction — Android Capacitor SQLite drops the outer txn.
@@ -231,7 +233,9 @@ async function downloadAssetScans(cycleId: number) {
     if (res.success === false) {
       throw new Error(res.message?.trim() || i18n.global.t('offlineDownload.error'))
     }
-    const rows = parseBaseListRows(res.data)
+    const rows = parseBaseListRows(res.data).map((row) =>
+      row.factoryId == null ? { ...row, factoryId } : row,
+    )
     for (let offset = 0; offset < rows.length; offset += ASSET_SCAN_WRITE_CHUNK) {
       const stats = await appendAssetScanPage(
         cycleId,
@@ -249,25 +253,19 @@ async function downloadAssetScans(cycleId: number) {
     })
   }
 
-  finishStep('assetScans')
-  if (duplicateRows > 0) {
-    const stored = await countOfflineAssetScansStored(cycleId)
-    item.detail = i18n.global.t('offlineDownload.assetScansDeduped', {
-      stored,
-      downloaded,
-      duplicates: duplicateRows,
-    })
-  }
+  const storedCount =
+    duplicateRows > 0 ? await countOfflineAssetScansStored(cycleId) : downloaded
+  finishStep('assetScans', storedCount)
 }
 
 async function runKey(key: OfflineDownloadKey) {
   const ctx = context.value
   if (!ctx) throw new Error(i18n.global.t('offlineDownload.missingContext'))
   try {
-    if (key === 'warehouses') await downloadWarehouses()
-    else if (key === 'positions') await downloadPositions()
+    if (key === 'warehouses') await downloadWarehouses(ctx.factoryId)
+    else if (key === 'positions') await downloadPositions(ctx.factoryId)
     else if (key === 'organizations') await downloadOrganizations(ctx.factoryId)
-    else if (key === 'assetScans') await downloadAssetScans(ctx.cycleId)
+    else if (key === 'assetScans') await downloadAssetScans(ctx.cycleId, ctx.factoryId)
     else {
       const _exhaustive: never = key
       throw new Error(`Unknown offline key: ${_exhaustive}`)

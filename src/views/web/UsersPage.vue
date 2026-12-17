@@ -11,7 +11,6 @@ import InputText from '@/components/ui/AppInputText.vue'
 import FloatLabel from '@/components/ui/AppFloatLabel.vue'
 import Tag from '@/components/ui/AppTag.vue'
 import UserFormDialog from '@/components/user/UserFormDialog.vue'
-import UserViewDialog from '@/components/user/UserViewDialog.vue'
 import UserDeleteDialog from '@/components/user/UserDeleteDialog.vue'
 import { queryUserResult } from '@/services/api/user'
 import { readApiFailure } from '@/services/api/error'
@@ -33,8 +32,6 @@ const pageSize = ref(50)
 const formOpen = ref(false)
 const formMode = ref<UserFormMode>('create')
 const formUserId = ref<string>()
-const viewOpen = ref(false)
-const viewUserId = ref<string>()
 const deleteOpen = ref(false)
 const deleteUserRow = ref<ViewUser | null>(null)
 
@@ -99,11 +96,6 @@ function openCreate() {
   formOpen.value = true
 }
 
-function openView(row: ViewUser) {
-  viewUserId.value = row.id
-  viewOpen.value = true
-}
-
 function openEdit(row: ViewUser) {
   if (!requireSession()) return
   formMode.value = 'edit'
@@ -162,8 +154,8 @@ onMounted(() => {
         <Column :header="t('common.actions')" :header-style="{ 'padding': '0.5rem 0.75rem' }">
           <template #body="{ data }">
             <div v-if="!loading" class="flex flex-nowrap items-center gap-1">
-              <Button icon="pi pi-eye" size="small" :raised="false" text rounded severity="secondary"
-                :aria-label="t('user.viewTitle')" @click="openView(data)" />
+              <!-- <Button icon="pi pi-eye" size="small" :raised="false" text rounded severity="secondary"
+                :aria-label="t('user.viewTitle')" @click="openView(data)" /> -->
               <Button icon="pi pi-pencil" size="small" :raised="false" text rounded severity="secondary"
                 :aria-label="t('user.editTitle')" @click="openEdit(data)" />
               <Button icon="pi pi-trash" size="small" :raised="false" text rounded severity="danger"
@@ -175,7 +167,6 @@ onMounted(() => {
     </div>
 
     <UserFormDialog v-model:visible="formOpen" :mode="formMode" :user-id="formUserId" @saved="load" />
-    <UserViewDialog v-model:visible="viewOpen" :user-id="viewUserId" />
     <UserDeleteDialog v-model:visible="deleteOpen" :user="deleteUserRow" @saved="load" />
   </div>
 </template>

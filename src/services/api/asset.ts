@@ -3,6 +3,8 @@ import { toApiLocalDateTime } from '@/utils/localDateTime'
 import type {
   ApiResponse,
   AssetInfoScanResultQueryResult,
+  AssetInfoScanFailLogQueryRequest,
+  AssetInfoScanFailLogQueryResult,
   AssetQueryResult,
   AssetQueryResultRequest,
   CreateAiScanResultRequest,
@@ -29,6 +31,14 @@ export async function queryAssetInfoScanResult(params?: AssetQueryResultRequest)
   return data
 }
 
+export async function queryAssetInfoScanFailLog(params?: AssetInfoScanFailLogQueryRequest) {
+  const { data } = await http.post<ApiResponse<AssetInfoScanFailLogQueryResult>>(
+    '/applog/aisflvc/queryresult',
+    { ...params },
+  )
+  return data
+}
+
 export interface ExcelAisrExportFile {
   filePath?: string | null
   fileName?: string | null
@@ -37,6 +47,13 @@ export interface ExcelAisrExportFile {
 /** Excel of the filtered scan-result list. `data.filePath` is the file to download. */
 export async function exportAssetInfoScanResultExcel(params?: AssetQueryResultRequest) {
   const { data } = await http.post<ApiResponse<ExcelAisrExportFile>>('/export/ec/excelaisr', {
+    ...params,
+  })
+  return data
+}
+
+export async function exportAssetInfoScanFailLogExcel(params?: AssetInfoScanFailLogQueryRequest) {
+  const { data } = await http.post<ApiResponse<ExcelAisrExportFile>>('/export/ec/excelaisfl', {
     ...params,
   })
   return data

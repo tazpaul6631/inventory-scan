@@ -165,6 +165,11 @@ function fieldValue(value: unknown) {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+function selectedFactoryId() {
+  const selected = factoryOptions.value.find((item) => item.value === fieldValue(factory.value))
+  return selected?.id
+}
+
 function hasFactoryAndCycle() {
   return Boolean(fieldValue(factory.value) && fieldValue(cycle.value))
 }
@@ -197,8 +202,9 @@ async function persistLoginCatalog() {
 }
 
 async function onOfflineDownloadFinished() {
-  if (cycleId.value != null) {
-    await setOfflineCycleDownloadComplete(cycleId.value)
+  const factoryId = selectedFactoryId()
+  if (cycleId.value != null && factoryId != null) {
+    await setOfflineCycleDownloadComplete(cycleId.value, factoryId)
   }
   await auth.markOfflineCatalogReady()
   toast.add({
@@ -236,7 +242,11 @@ async function continueAfterAuthSuccess(factoryValue: string, cycleValue: string
   }
 
   const storedId = stored.id
-  const reuseLocal = storedId != null && stored.downloadComplete && selectedCycleId === storedId
+  const reuseLocal =
+    storedId != null &&
+    stored.downloadComplete &&
+    selectedCycleId === storedId &&
+    stored.factoryId === selectedFactoryId
 
   await auth.setLoginSelection(
     factoryValue,
@@ -253,7 +263,7 @@ async function continueAfterAuthSuccess(factoryValue: string, cycleValue: string
     return
   }
   if (reuseLocal) {
-    await setOfflineCycleDownloadComplete(selectedCycleId)
+    await setOfflineCycleDownloadComplete(selectedCycleId, selectedFactoryId)
     await auth.markOfflineCatalogReady()
     await router.replace(redirectAfterLogin())
     return

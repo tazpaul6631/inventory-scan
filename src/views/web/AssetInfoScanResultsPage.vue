@@ -71,6 +71,7 @@ const vatNo = ref('')
 const responsibleUnit = ref('')
 /** Ticked (default): send isComplete = true. Unticked: isComplete is not sent. */
 const isCompleteOnly = ref(true)
+const isMatteLabel = ref(false)
 const filterDrawerVisible = ref(false)
 
 const cycleOptions = ref<{ label: string; value: number }[]>([])
@@ -282,10 +283,11 @@ async function loadScanByOptions() {
       return
     }
     scanByOptions.value = (res.data ?? []).map((item) => {
-      const code = item.code?.trim()
+      // const code = item.code?.trim()
       const name = item.name?.trim()
       return {
-        label: [code, name].filter(Boolean).join(' - ') || String(item.id),
+        // label: [code, name].filter(Boolean).join(' - ') || String(item.id),
+        label: name || String(item.id),
         value: item.id,
       }
     })
@@ -324,7 +326,7 @@ function scanRangeParams(): { scanAtFrom?: string; scanAtTo?: string } {
   }
 }
 
-/** Current drawer drafts, as API filters. Sent only after Search, reset, or a cycle change. */
+/** Current drawer drafts, as API filters. Sent when the drawer closes with changes, on reset, or on a cycle change. */
 function buildAppliedFilters(): AppliedFilters {
   return {
     ...(factoryId.value != null ? { factoryId: factoryId.value } : {}),
@@ -337,6 +339,7 @@ function buildAppliedFilters(): AppliedFilters {
     ...(appliedVatNo ? { vatNo: appliedVatNo } : {}),
     ...(appliedResponsibleUnit ? { responsibleUnit: appliedResponsibleUnit } : {}),
     ...(isCompleteOnly.value ? { isComplete: true } : {}),
+    ...(isMatteLabel.value ? { isMatteLabel: true } : {}),
     ...scanRangeParams(),
   }
 }
@@ -346,6 +349,35 @@ function commitFilters() {
   appliedVatNo = vatNo.value.trim()
   appliedResponsibleUnit = responsibleUnit.value.trim()
   appliedFilters = buildAppliedFilters()
+}
+
+/** Payload the open drawer would send, without writing it into the applied filters. */
+function draftFilters(): AppliedFilters {
+  const savedVatNo = appliedVatNo
+  const savedResponsibleUnit = appliedResponsibleUnit
+  appliedVatNo = vatNo.value.trim()
+  appliedResponsibleUnit = responsibleUnit.value.trim()
+  try {
+    return buildAppliedFilters()
+  } finally {
+    appliedVatNo = savedVatNo
+    appliedResponsibleUnit = savedResponsibleUnit
+  }
+}
+
+function onDrawerHide() {
+  if (JSON.stringify(draftFilters()) === JSON.stringify(appliedFilters)) return
+  commitFilters()
+  reloadFromFirstPage()
+}
+
+/** Range is applied once both ends are picked, or when the range is cleared. */
+function onScanDatesChange(value: Date[] | null) {
+  const [from, to] = value ?? []
+  if (from && !to) return
+  if (JSON.stringify(draftFilters()) === JSON.stringify(appliedFilters)) return
+  commitFilters()
+  reloadFromFirstPage()
 }
 
 /** Filters applied to the table. Omits paging so export covers the full result. */
@@ -440,6 +472,7 @@ function resetFilters() {
   scanBy.value = null
   scanResult.value = null
   isCompleteOnly.value = true
+  isMatteLabel.value = false
   vatNo.value = ''
   appliedVatNo = ''
   responsibleUnit.value = ''
@@ -485,10 +518,7 @@ function onWarehouseChange() {
   resetScanWPositionFilter()
 }
 
-/** Search commits every drawer draft, reloads the first page, then closes the drawer. */
-function onSearchFilters() {
-  commitFilters()
-  reloadFromFirstPage()
+function closeFilterDrawer() {
   filterDrawerVisible.value = false
 }
 
@@ -541,7 +571,12 @@ function onPage(event: { page: number; rows: number }) {
         </FloatLabel>
       </div>
       <template v-if="cycleId != null">
-        <div class="scan-result-toolbar-actions flex shrink-0 items-center gap-2">
+        <div class="scan-result-toolbar-actions flex shrink-0 items-center gap-2 justify-between">
+          <FloatLabel>
+            <DatePicker input-id="scan-result-scan-at" v-model="dates" selection-mode="range" :manual-input="false"
+              date-format="dd/mm/yy" show-clear showIcon @update:model-value="onScanDatesChange" />
+            <label for="scan-result-scan-at">{{ t('assetScanResult.scanDateRange') }}</label>
+          </FloatLabel>
           <Button icon="pi pi-filter-fill" size="small" :aria-label="t('assetScanResult.filtersTitle')" outlined
             @click="filterDrawerVisible = true" />
           <Button icon="pi pi-refresh" size="small" severity="secondary" outlined
@@ -553,22 +588,32 @@ function onPage(event: { page: number; rows: number }) {
     </div>
 
     <Drawer v-model:visible="filterDrawerVisible" position="right" :header="t('assetScanResult.filtersTitle')"
-      :style="{ width: 'min(20rem, 96vw)' }">
+      :style="{ width: 'min(20rem, 96vw)' }" @hide="onDrawerHide">
       <div class="flex items-center gap-2 text-sm">
-        <Checkbox v-model="isCompleteOnly" :binary="true" input-id="scan-result-is-complete" />
-        <label for="scan-result-is-complete" class="cursor-pointer select-none whitespace-nowrap">
-          {{ t('assetScanResult.isComplete') }}
-        </label>
+        <div class="flex flex-col gap-2">
+          <div class="flex items-center gap-2">
+            <Checkbox v-model="isCompleteOnly" :binary="true" input-id="scan-result-is-complete" />
+            <label for="scan-result-is-complete" class="cursor-pointer select-none whitespace-nowrap">
+              {{ t('assetScanResult.isComplete') }}
+            </label>
+          </div>
+          <div class="flex items-center gap-2">
+            <Checkbox v-model="isMatteLabel" :binary="true" input-id="scan-result-is-matte-label" />
+            <label for="scan-result-is-matte-label" class="cursor-pointer select-none whitespace-nowrap">
+              {{ t('assetScanResult.isMatteLabel') }}
+            </label>
+          </div>
+        </div>
         <div class="justify-end self-end ml-auto">
-          <Button icon="pi pi-search" :label="t('common.search')" :aria-label="t('common.search')"
-            @click="onSearchFilters" />
+          <Button icon="pi pi-search" size="small" :label="t('common.search')" :aria-label="t('common.search')"
+            @click="closeFilterDrawer" />
         </div>
       </div>
       <div class="grid grid-cols-1 gap-3 pt-3 md:grid-cols-1">
         <FloatLabel class="w-full">
           <IconField>
             <InputText id="scan-result-vat-no" v-model="vatNo" class="w-full" autocomplete="off"
-              @keyup.enter="onSearchFilters" />
+              @keyup.enter="closeFilterDrawer" />
             <InputIcon v-if="vatNo" class="cursor-pointer" @click="vatNo = ''">
               <i class="pi pi-times" />
             </InputIcon>
@@ -590,7 +635,7 @@ function onPage(event: { page: number; rows: number }) {
         <FloatLabel class="w-full">
           <IconField>
             <InputText id="scan-result-responsible-unit" v-model="responsibleUnit" class="w-full" autocomplete="off"
-              @keyup.enter="onSearchFilters" />
+              @keyup.enter="closeFilterDrawer" />
             <InputIcon v-if="responsibleUnit" class="cursor-pointer" @click="responsibleUnit = ''">
               <i class="pi pi-times" />
             </InputIcon>
@@ -626,11 +671,6 @@ function onPage(event: { page: number; rows: number }) {
             option-label="label" option-value="value" show-clear class="w-full" />
           <label for="scan-result-scan-result">{{ t('assetScanResult.scanResult') }}</label>
         </FloatLabel>
-        <FloatLabel class="w-full">
-          <DatePicker input-id="scan-result-scan-at" v-model="dates" selection-mode="range" :manual-input="false"
-            date-format="dd/mm/yy" show-clear class="w-full" />
-          <label for="scan-result-scan-at">{{ t('assetScanResult.scanDateRange') }}</label>
-        </FloatLabel>
       </div>
     </Drawer>
 
@@ -654,7 +694,8 @@ function onPage(event: { page: number; rows: number }) {
             </template>
           </div>
         </template>
-        <Column field="vatNo" :header="t('assetScanResult.vatNo')" :header-style="{ 'padding': '0.5rem 0.75rem' }" />
+        <Column field="vatNo" :header="t('assetScanResult.vatNo')" :header-style="{ 'padding': '0.5rem 0.75rem' }"
+          header-class="!w-55 !max-w-55 !whitespace-normal" body-class="!w-55 !max-w-55 !whitespace-normal break-all" />
         <Column field="materialCode" :header="t('assetScanResult.materialCode')"
           :header-style="{ 'padding': '0.5rem 0.75rem' }" />
         <Column field="materialName" :header="t('assetScanResult.materialName')"

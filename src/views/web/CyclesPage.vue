@@ -9,7 +9,6 @@ import { skeletonRows } from '@/composables/useTableSkeleton'
 import { useTablePaginator } from '@/composables/useTablePaginator'
 import Button from '@/components/ui/AppButton.vue'
 import CycleFormDialog from '@/components/cycle/CycleFormDialog.vue'
-import CycleViewDialog from '@/components/cycle/CycleViewDialog.vue'
 import CycleDeleteDialog from '@/components/cycle/CycleDeleteDialog.vue'
 import SyncProgressDialog from '@/components/sync/SyncProgressDialog.vue'
 import { useWebCategorySync } from '@/composables/useWebCategorySync'
@@ -33,8 +32,6 @@ const pageSize = ref(50)
 const formOpen = ref(false)
 const formMode = ref<CycleFormMode>('create')
 const formCycleId = ref<number>()
-const viewOpen = ref(false)
-const viewCycleId = ref<number>()
 const deleteOpen = ref(false)
 const deleteCycleRow = ref<ViewCycle | null>(null)
 
@@ -97,11 +94,6 @@ function openCreate() {
   formMode.value = 'create'
   formCycleId.value = undefined
   formOpen.value = true
-}
-
-function openView(row: ViewCycle) {
-  viewCycleId.value = row.id
-  viewOpen.value = true
 }
 
 function openEdit(row: ViewCycle) {
@@ -184,8 +176,6 @@ onMounted(() => {
         <Column :header="t('common.actions')" :header-style="{ 'padding': '0.5rem 0.75rem' }">
           <template #body="{ data }">
             <div v-if="!loading" class="flex flex-nowrap items-center gap-1">
-              <Button icon="pi pi-eye" size="small" :raised="false" text rounded severity="secondary"
-                :aria-label="t('cycle.viewTitle')" @click="openView(data)" />
               <Button icon="pi pi-pencil" size="small" :raised="false" text rounded severity="secondary"
                 :aria-label="t('cycle.editTitle')" @click="openEdit(data)" />
               <Button icon="pi pi-trash" size="small" :raised="false" text rounded severity="danger"
@@ -198,7 +188,6 @@ onMounted(() => {
 
     <CycleFormDialog v-model:visible="formOpen" :mode="formMode" :cycle-id="formCycleId" @saved="onFormSaved"
       @created="onCycleCreated" />
-    <CycleViewDialog v-model:visible="viewOpen" :cycle-id="viewCycleId" />
     <CycleDeleteDialog v-model:visible="deleteOpen" :cycle="deleteCycleRow" @saved="onDeleteSaved" />
     <SyncProgressDialog @finished="onSyncFinished" />
   </div>

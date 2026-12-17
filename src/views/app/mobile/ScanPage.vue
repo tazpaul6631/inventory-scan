@@ -3170,7 +3170,7 @@ async function checkQR() {
             @update:model-value="manual = String($event ?? '').toUpperCase()" @keydown.enter="submitManualDialog" />
           <label for="manual-input">{{ pendingEvidence ? t('scan.pendingEvidencePlaceholder') :
             t('scan.manualPlaceholder')
-          }}</label>
+            }}</label>
         </FloatLabel>
       </div>
       <div class="mt-4 flex justify-end gap-2">

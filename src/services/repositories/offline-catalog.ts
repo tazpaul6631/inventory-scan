@@ -116,16 +116,6 @@ function dedupeById<T>(rows: T[], getId: (row: T) => string | number | null | un
   return [...map.values()]
 }
 
-async function deleteByIds(table: string, ids: Array<string | number>): Promise<void> {
-  if (!ids.length) return
-  const chunkSize = 200
-  for (let i = 0; i < ids.length; i += chunkSize) {
-    const chunk = ids.slice(i, i + chunkSize)
-    const placeholders = chunk.map(() => '?').join(', ')
-    await run(`DELETE FROM ${table} WHERE id IN (${placeholders})`, chunk)
-  }
-}
-
 export async function replaceFactories(rows: ViewFactory[]): Promise<void> {
   const unique = dedupeById(rows, (row) => row.id)
   await withTransaction(async () => {
@@ -173,8 +163,8 @@ export async function replaceCycles(rows: ViewCycle[]): Promise<void> {
   })
 }
 
-/** Full replace of offline warehouses (API dump is not factory-scoped). */
-export async function replaceWarehouses(rows: ViewWarehouse[]): Promise<void> {
+/** Full replace of offline warehouses for the factory selected at login. */
+export async function replaceWarehouses(factoryId: number, rows: ViewWarehouse[]): Promise<void> {
   const unique = dedupeById(rows, (row) => row.id)
   await withTransaction(async () => {
     await run('DELETE FROM offline_warehouses')
@@ -185,7 +175,7 @@ export async function replaceWarehouses(rows: ViewWarehouse[]): Promise<void> {
           statement: `INSERT OR REPLACE INTO offline_warehouses (id, factory_id, name, remark, sno) VALUES (?, ?, ?, ?, ?)`,
           values: [
             row.id!,
-            row.factoryId ?? 0,
+            row.factoryId ?? factoryId,
             row.name?.trim() || null,
             row.remark?.trim() || null,
             row.sno ?? null,
@@ -195,8 +185,8 @@ export async function replaceWarehouses(rows: ViewWarehouse[]): Promise<void> {
   })
 }
 
-/** Full replace of offline positions (API dump is not factory-scoped). */
-export async function replacePositions(rows: ViewArea[]): Promise<void> {
+/** Full replace of offline positions for the factory selected at login. */
+export async function replacePositions(factoryId: number, rows: ViewArea[]): Promise<void> {
   const unique = dedupeById(rows, (row) => row.id)
   await withTransaction(async () => {
     await run('DELETE FROM offline_positions')
@@ -209,7 +199,7 @@ export async function replacePositions(rows: ViewArea[]): Promise<void> {
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
           values: [
             row.id!,
-            row.factoryId ?? 0,
+            row.factoryId ?? factoryId,
             row.warehouseId ?? null,
             row.wposition?.trim() || null,
             row.remark?.trim() || null,
@@ -222,17 +212,14 @@ export async function replacePositions(rows: ViewArea[]): Promise<void> {
   })
 }
 
+/** Full replace of offline organizations for the factory selected at login. */
 export async function replaceOrganizations(
   factoryId: number,
   rows: ViewOrganization[],
 ): Promise<void> {
   const unique = dedupeById(rows, (row) => row.id)
-  const ids = unique
-    .map((row) => (row.id == null ? '' : String(row.id).trim()))
-    .filter(Boolean)
   await withTransaction(async () => {
-    await run('DELETE FROM offline_organizations WHERE factory_id = ?', [factoryId])
-    await deleteByIds('offline_organizations', ids)
+    await run('DELETE FROM offline_organizations')
     await executeSet(
       unique
         .map((row) => {
@@ -1263,13 +1250,21 @@ export async function deleteOfflineAssetScansByLocation(params: {
 export type StoredOfflineCycle = {
   id: number | null
   scanDate: string | null
+  /** Factory the completed offline catalog was downloaded for. Null if unknown. */
+  factoryId: number | null
   /** True only after warehouses, positions, organizations, and asset scans all succeeded. */
   downloadComplete: boolean
 }
 
 /** Mark a stored cycle usable only after every offline download API succeeded. */
-export async function setOfflineCycleDownloadComplete(cycleId: number): Promise<void> {
-  await run(`UPDATE offline_cycles SET download_complete = 1 WHERE id = ?`, [cycleId])
+export async function setOfflineCycleDownloadComplete(
+  cycleId: number,
+  factoryId: number,
+): Promise<void> {
+  await run(`UPDATE offline_cycles SET download_complete = 1, factory_id = ? WHERE id = ?`, [
+    factoryId,
+    cycleId,
+  ])
 }
 
 /** Latest cycle row plus whether its offline download finished every API. */
@@ -1278,15 +1273,20 @@ export async function getStoredOfflineCycle(): Promise<StoredOfflineCycle> {
     id: number | null
     scan_date: string | null
     download_complete: number | null
-  }>(`SELECT id, scan_date, download_complete FROM offline_cycles ORDER BY id DESC LIMIT 1`)
+    factory_id: number | null
+  }>(
+    `SELECT id, scan_date, download_complete, factory_id FROM offline_cycles ORDER BY id DESC LIMIT 1`,
+  )
   const row = rows[0]
   const id = row?.id == null ? null : Number(row.id)
+  const factoryId = row?.factory_id == null ? null : Number(row.factory_id)
   if (id == null || !Number.isFinite(id)) {
-    return { id: null, scanDate: null, downloadComplete: false }
+    return { id: null, scanDate: null, factoryId: null, downloadComplete: false }
   }
   return {
     id,
     scanDate: row?.scan_date ?? null,
+    factoryId: factoryId != null && Number.isFinite(factoryId) ? factoryId : null,
     downloadComplete: Number(row?.download_complete ?? 0) === 1,
   }
 }

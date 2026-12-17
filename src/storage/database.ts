@@ -130,6 +130,11 @@ async function ensureOfflineCycleDownloadCompleteColumn(): Promise<void> {
     'download_complete',
     `ALTER TABLE offline_cycles ADD COLUMN download_complete INTEGER NOT NULL DEFAULT 0`,
   )
+  await ensureColumn(
+    'offline_cycles',
+    'factory_id',
+    `ALTER TABLE offline_cycles ADD COLUMN factory_id INTEGER`,
+  )
 }
 
 async function ensureOfflinePositionCountColumns(): Promise<void> {

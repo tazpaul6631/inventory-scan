@@ -78,8 +78,49 @@ export interface ViewAssetInfoScanResult extends ViewAssetInfo {
   imageUrl?: string | null
 }
 
+/** Item from POST /applog/aisflvc/queryresult. */
+export interface ViewAssetInfoScanFailLog {
+  id?: string
+  cycleId?: number
+  method?: string | null
+  vatNo?: string | null
+  scanWPositionId?: number
+  scanWPosition?: string | null
+  scanOrg?: string | null
+  imageUrl?: string | null
+  createdAt?: string | null
+  createdName?: string | null
+}
+
+export interface AssetInfoScanFailLogQueryRequest {
+  page?: number
+  pageSize?: number
+  cycleId?: number | null
+  vatNo?: string | null
+  scanWPositionId?: number | null
+  scanOrg?: string | null
+  /** How the code was entered: "Scan" or "KeyInput". */
+  method?: string | null
+  /** User id who created the fail log. */
+  createdBy?: string | null
+  /** Created time range start (local wall-clock `YYYY-MM-DDTHH:mm:ss`). */
+  createdAtFrom?: string | null
+  /** Created time range end (local wall-clock `YYYY-MM-DDTHH:mm:ss`). */
+  createdAtTo?: string | null
+}
+
 export interface AssetInfoScanResultQueryResult {
   items?: ViewAssetInfoScanResult[] | null
+  totalCount: number
+  page: number
+  pageSize: number
+  totalPage?: number
+  hasNextPage?: boolean
+  hasPreviousPage?: boolean
+}
+
+export interface AssetInfoScanFailLogQueryResult {
+  items?: ViewAssetInfoScanFailLog[] | null
   totalCount: number
   page: number
   pageSize: number

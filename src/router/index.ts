@@ -23,10 +23,12 @@ const router = createRouter({
       component: AppLayout,
       children: [
         { path: '', redirect: { name: 'login' } },
-        { path: 'web', redirect: () => {
-          const auth = useAuthStore()
-          return homePathForShell(auth.session?.cycleId, auth.session?.isAdmin === true)
-        } },
+        {
+          path: 'web', redirect: () => {
+            const auth = useAuthStore()
+            return homePathForShell(auth.session?.cycleId, auth.session?.isAdmin === true)
+          }
+        },
         { path: 'web/users', name: 'web-users', component: () => import('@/views/web/UsersPage.vue') },
         {
           path: 'web/cycles',
@@ -62,6 +64,11 @@ const router = createRouter({
           path: 'web/asset-scan-results',
           name: 'web-asset-scan-results',
           component: () => import('@/views/web/AssetInfoScanResultsPage.vue'),
+        },
+        {
+          path: 'web/asset-scan-fail-log-view',
+          name: 'web-asset-scan-fail-log-view',
+          component: () => import('@/views/web/AssetInfoScanFailLogView.vue'),
         },
         {
           path: 'app/mobile',
