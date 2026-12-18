@@ -103,7 +103,7 @@ const zhTW: MessageSchema = {
     incompleteAssetScansSave:
       '儲存不足（非僅重複）：已儲存 {stored}/{expected}（下載 {downloaded}，重複 {duplicates}）。請重試 Other。',
     pageProgress: '第 {page}/{totalPage} 頁 · {downloaded}/{total}',
-    positionProgress: '{done}/{total} 位置 · {rows} 筆',
+    positionProgress: '{done}/{total} 位置 · {rows} 資產',
     pageOnly: '第 {page}/{totalPage} 頁',
     phaseIdle: '準備下載離線資料。',
     phaseRunning: '正在下載離線資料，請保持此視窗開啟。',

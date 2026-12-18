@@ -103,7 +103,7 @@ const en = {
     incompleteAssetScansSave:
       'Save shortfall (not only duplicates): stored {stored}/{expected} (downloaded {downloaded}, duplicates {duplicates}). Retry Other.',
     pageProgress: 'Page {page}/{totalPage} · {downloaded}/{total}',
-    positionProgress: '{done}/{total} positions · {rows} rows',
+    positionProgress: '{done}/{total} positions · {rows} assets',
     pageOnly: 'Page {page}/{totalPage}',
     phaseIdle: 'Ready to download offline data.',
     phaseRunning: 'Downloading data for offline use. Keep this window open.',

@@ -105,7 +105,7 @@ const vi: MessageSchema = {
     incompleteAssetScansSave:
       'Lưu thiếu (không chỉ trùng): đã lưu {stored}/{expected} (tải {downloaded}, trùng {duplicates}). Thử lại Other.',
     pageProgress: 'Trang {page}/{totalPage} · {downloaded}/{total}',
-    positionProgress: '{done}/{total} vị trí · {rows} dòng',
+    positionProgress: '{done}/{total} vị trí · {rows} tài sản',
     pageOnly: 'Trang {page}/{totalPage}',
     phaseIdle: 'Sẵn sàng tải dữ liệu offline.',
     phaseRunning: 'Đang tải dữ liệu offline. Giữ cửa sổ này mở.',
